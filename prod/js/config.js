@@ -11,6 +11,11 @@
  * （入金状況・確認 field44 は表示「頭金入金済 立替未」と内部値「頭金 入金済 立替未」がずれている。表示名で送る）。
  * 選択肢は本番の fields.json とも突き合わせ、11/20 の写しではすべて同じ（違いなし）。
  *
+ * 納車ステージ（2026-12-01、v=20261201a から）: 本番では納車ステージの自動判定（関数 nousya_stage_auto）を入れない。
+ * 本番の店舗は「登録状況・予定」に日付などを書き、納車ステージを手で選んでいるため、ウィジェットもそれに合わせて
+ * 納車ステージを選べるようにし（選択肢は本番の fields.json。12/01 の写しで sandbox と同じ）、登録状況・予定と
+ * 整備・架装指示状況は決まった言葉から選ぶ形をやめて文字で入れる。
+ *
  * 数え方（進み具合の分母）:
  *   - 車検証送信: 「要/不要」しか無いので「不要」だけを済と数える
  *   - 書類回収日・部品発注・作業指示・生産・入庫予定日: 日付が入っていれば済
@@ -93,13 +98,13 @@ var NOUSYA_CONFIG = {
         { key: "payment", label: "入金状況・確認", api: "field44", kind: "pick", options: ["未入金", "全額済", "半金済", "頭金入金済 立替未", "ローン立替未", "ローン立替済"], count: true, done: ["全額済", "ローン立替済"] },
         { key: "plateNumber", label: "希望ナンバー", api: "field36", kind: "pick", options: ["無", "有 通常", "有 図柄寄付有り", "有 図柄寄付無し", "有 GREEN×EXPO 2027 寄付有り", "有 GREEN×EXPO 2027 寄付無し"] },
         { key: "docsCollected", label: "書類回収日", api: "field30", kind: "date", count: true, done: [] },
-        // 登録状況・予定 と 整備・架装指示状況 は CRM では文字の項目だが、納車ステージの判定に使うので決まった言葉から選ばせる（11/20 決定）。
-        // 今の自由記述の値は選択肢の後ろに出して消さない
-        { key: "registration", label: "登録状況・予定", api: "field45", kind: "pick", options: ["書類提出済", "登録済"] },
+        // 登録状況・予定 と 整備・架装指示状況 は CRM の文字の項目のまま文字で入れる（12/01 から。本番の店舗は日付などを自由に書いている。
+        // 11/20 の「決まった言葉から選ばせる」は納車ステージの自動判定のためだったが、本番では自動判定を入れないのでやめた）
+        { key: "registration", label: "登録状況・予定", api: "field45", kind: "text", maxLength: 255 },
         { key: "registrationDocs", label: "登録書類提出", api: "field65", kind: "text", maxLength: 255 },
         // 部品発注・作業指示（日付）。旧版の「部品依頼」（field39、今の CRM のラベルは「販売日」）の代わり
         { key: "partsOrder", label: "部品発注・作業指示", api: "field54", kind: "date", count: true, done: [] },
-        { key: "maintenance", label: "整備・架装指示状況", api: "field35", kind: "pick", options: ["指示済", "整備完了"] },
+        { key: "maintenance", label: "整備・架装指示状況", api: "field35", kind: "text", maxLength: 255 },
         { key: "inspectionCert", label: "車検証送信", api: "field42", kind: "pick", options: ["要", "不要"], count: true, done: ["不要"] },
         { key: "advanceRequest", label: "立替依頼", api: "field29", kind: "pick", options: ["済", "未", "不要"], count: true, done: ["済", "不要"] },
         { key: "productionNote", label: "新車生産予定", api: "field47", kind: "text", maxLength: 255 },
@@ -108,8 +113,9 @@ var NOUSYA_CONFIG = {
         { key: "promiseNote", label: "客案内納期", api: "field51", kind: "text", multiline: true, maxLength: 2000 },
         { key: "arrivalPlan", label: "入庫予定日", api: "field34", kind: "date" },
         { key: "deliveryPlan", label: "納車予定日", api: "field26", kind: "date" },
-        // 納車ステージは表示だけ（11/20 決定）。CRM の関数 nousya_stage_auto が書類回収日・登録状況・納車日・整備指示・入金確認・立替依頼から決める
-        { key: "deliveryStage", label: "納車ステージ", api: "DeliveryStage", kind: "display" },
+        // 納車ステージは手で選ぶ（12/01 から。本番の店舗は手で選んでいて、自動判定の関数 nousya_stage_auto は本番に入れない）。
+        // 選択肢は本番の fields.json の表示名を並びどおり。保存は他の項目と同じくワークフローを動かす（CRM の画面で選んだのと同じ）。進み具合には数えない
+        { key: "deliveryStage", label: "納車ステージ", api: "DeliveryStage", kind: "pick", options: ["登録書類待ち", "登録提出", "登録済み", "納車日確定待ち", "納車整備完了", "納車準備完了", "納車完了"] },
         { key: "daysContractToDelivery", label: "成約から納車日数", api: "field60", kind: "number" },
         { key: "daysToDelivery", label: "納車予定まで残り日数", api: "field59", kind: "number" },
         { key: "deliveredOn", label: "納車日", api: "field61", kind: "date" },
