@@ -135,6 +135,16 @@ table.grid th {
 }
 table.grid th.th-ro { background: #4a5a74; }
 table.grid th.sticky { z-index: 5; }
+/* 見出しの並び替え（押すと 昇順 ▲ → 降順 ▼ → 元の並び）と列の固定（v=20261201d） */
+table.grid th { cursor: pointer; user-select: none; }
+table.grid th:hover .th-label, table.grid th.th-sorted .th-label { text-decoration: underline; }
+table.grid th .th-arrow { margin-left: 4px; font-size: 12px; }
+.th-pin {
+    font-size: 12px; font-weight: normal; padding: 0 6px; margin-left: 6px; min-height: 22px; vertical-align: middle;
+    border: 1px solid #fff; color: #fff; background: transparent; border-radius: 4px; opacity: .5;
+}
+table.grid th:hover .th-pin { opacity: 1; }
+.th-pin.on { opacity: 1; background: #fff; color: #1f3864; font-weight: bold; }
 table.grid td.sticky { position: sticky; z-index: 2; }
 table.grid td.sticky.ro, table.grid td.c-head { background: #eef1f5; }
 table.grid td.ro { background: #eef1f5; color: #444; cursor: default; font-size: 15px; }
