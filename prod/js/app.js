@@ -105,6 +105,15 @@
     // 「入れた方」の項目は、在ると確かめられたときだけ書く（項目の一覧を読めなければ書かない）
     function editorReady() { return !!state.fieldSet && state.fieldSet[CFG.editorField] === true; }
     function editedAtReady() { return !!state.fieldSet && state.fieldSet[CFG.editedAtField] === true; }
+    // 担当を1人に絞っているときは、「入れた方」をその担当に固定する（書き換えられない）。
+    // 「すべて」「（担当なし）」のときだけ自由に入れられる（そのとき入っている名前は残す）
+    function lockedEditor() { return (state.staff && state.staff !== "__none__") ? state.staff : ""; }
+    function syncEditorToStaff() {
+        var ge = $("grid-editor"), who = lockedEditor();
+        if (who) ge.value = who;
+        ge.readOnly = !!who;
+        ge.title = who ? "担当で絞っている間は、担当のお名前で記録します（変えるときは担当を「すべて」に）" : "";
+    }
 
     // ---------------------------------------------------------------- 表示の切り替え
     function show(viewId) {
@@ -168,7 +177,7 @@
         $("who").textContent = state.isAdmin ? "管理者（全件）" : (state.user.full_name || "") + " の担当分";
         // 「入れた方」（項目がある環境だけ）。既定は選んでいる担当
         $("grid-editor-wrap").hidden = !editorReady();
-        if (state.staff && state.staff !== "__none__") $("grid-editor").value = state.staff;
+        syncEditorToStaff();
         await loadList();
         // 自動の読み直し: 少しずつ見て、3分たっていて止める理由が無ければ読む。画面が見えたらすぐ1回
         setInterval(function () { refreshTick(false); }, CFG.refreshCheckMs || 15000);
@@ -1748,8 +1757,11 @@
         if (editorReady()) {
             ed.hidden = false;
             var top = String($("grid-editor").value || "").trim();
-            var def = top || ((state.staff && state.staff !== "__none__") ? state.staff : norm(rec[CFG.staffField]));
+            var lock = lockedEditor();
+            var def = lock || top || norm(rec[CFG.staffField]);
             $("editor-input").value = def;
+            $("editor-input").readOnly = !!lock;
+            $("editor-input").title = lock ? "担当で絞っている間は、担当のお名前で記録します" : "";
             var last = norm(rec[CFG.editorField]);
             $("editor-last").textContent = last ? "前回アプリで入れた方: " + last + (editedAtReady() && norm(rec[CFG.editedAtField]) ? "（" + fmtDateTime(rec[CFG.editedAtField]) + "）" : "") : "";
         } else {
@@ -1982,17 +1994,28 @@
         restoreListPos(pos);
     }
 
+    // 「入れた方」が入るのを待っていた行を送る
+    function retryRowsWaitingEditor() {
+        if (!String($("grid-editor").value || "").trim()) return;
+        Object.keys(state.meta || {}).forEach(function (id) {
+            var m = state.meta[id];
+            if (m && m.status === "error" && !m.needReload && Object.keys(m.edits).length) {
+                state.rows.forEach(function (r) { if (String(r.id) === String(id)) requestSave(r, 0); });
+            }
+        });
+    }
+
     // ---------------------------------------------------------------- 画面の操作
     function wire() {
         $("staff-select").addEventListener("change", function () {
             commitEditing();
-            var prev = state.staff;
             state.staff = this.value;
             lsSet(storageKey("staff"), state.staff);
-            // 「入れた方」は担当の選択と同じ値を既定にする（自分で書き換えていればそのまま）
-            var ge = $("grid-editor"), gv = String(ge.value || "").trim();
-            if (state.staff && state.staff !== "__none__" && (!gv || gv === prev)) ge.value = state.staff;
+            // 担当を1人に絞ったら「入れた方」はその担当に固定（手で書いた名前があっても置き換える）
+            var before = String($("grid-editor").value || "").trim();
+            syncEditorToStaff();
             renderList();
+            if (String($("grid-editor").value || "").trim() !== before) retryRowsWaitingEditor();
         });
         $("store-select").addEventListener("change", function () {
             commitEditing();
@@ -2000,15 +2023,7 @@
             lsSet(storageKey("store"), state.store);
             renderList();
         });
-        $("grid-editor").addEventListener("change", function () {
-            // 「入れた方」が入るのを待っていた行を送る
-            Object.keys(state.meta || {}).forEach(function (id) {
-                var m = state.meta[id];
-                if (m && m.status === "error" && !m.needReload && Object.keys(m.edits).length) {
-                    state.rows.forEach(function (r) { if (String(r.id) === String(id)) requestSave(r, 0); });
-                }
-            });
-        });
+        $("grid-editor").addEventListener("change", retryRowsWaitingEditor);
         $("reload-list").addEventListener("click", function () { guardLeave(loadList, "一覧を読み直す"); });
         $("list").addEventListener("click", function (ev) {
             var b = ev.target.closest ? ev.target.closest(".car") : null;

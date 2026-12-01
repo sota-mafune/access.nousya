@@ -163,6 +163,7 @@ table.grid .cell-editor {
 }
 table.grid .cell-editor.bad { border-color: #d32f2f; background: #fdecea; }
 #grid-editor { min-width: 160px; }
+#grid-editor[readonly], #editor-input[readonly] { background: #eef1f5; color: #333; cursor: default; }
 
 /* sandbox / 本番の目印（右上の隅に小さく。下は保存の帯があるので上に置く） */
 .env-badge {
