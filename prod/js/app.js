@@ -37,6 +37,8 @@
         namesInList: true,     // 一覧で参照の名前（商談名）を読めたか
         taskSum: null,         // 受注車両の id → { n: 未完了の件数, due: いちばん近い期限 }。読めなければ null（表は「—」）
         lastRefresh: 0, refreshSkip: "", refreshSeq: 0, refreshing: false, flashChanged: {},
+        sort: null,            // 見出しで選んだ並び { key: 列の名前（colKey）, dir: 1 昇順 / -1 降順 }。null は元の並び
+        pins: [],              // 見出しの「固定」で固定した列の名前（固定した順）
         cur: null              // 開いている1台: { id, base, values, seq }
     };
 
@@ -174,6 +176,7 @@
         state.staff = lsGet(storageKey("staff")) || "";
         state.store = state.isAdmin ? (lsGet(storageKey("store")) || "") : "";
         $("store-wrap").hidden = !state.isAdmin;
+        loadGridPrefs();          // 表の並び替え・列の固定（項目の一覧と管理者かどうかを読んだ後に。無い列の保存値は捨てる）
         $("who").textContent = state.isAdmin ? "管理者（全件）" : (state.user.full_name || "") + " の担当分";
         // 「入れた方」（項目がある環境だけ）。既定は選んでいる担当
         $("grid-editor-wrap").hidden = !editorReady();
@@ -497,19 +500,27 @@
     }
 
     function filteredRows() {
-        return state.rows.filter(function (r) {
+        var list = state.rows.filter(function (r) {
             var s = norm(r[CFG.staffField]).trim();
             if (state.staff === "__none__") { if (s) return false; }
             else if (state.staff && s !== state.staff) return false;
             if (state.isAdmin && state.store && norm(r[CFG.storeField]).trim() !== state.store) return false;
             return true;
-        }).sort(function (a, b) {
+        });
+        // 見出しで選んだ並び（v=20261201d）。値は並べるこの時に一度だけ取る（入力のたびに行は動かない）。
+        // 同じ値どうし・並びを選んでいないときは元の並び（納車予定 → 顧客名）
+        var sc = sortCol(), dir = sc ? state.sort.dir : 0;
+        var keyed = list.map(function (r) { return { r: r, k: sc ? sortValue(sc, r) : null }; });
+        keyed.sort(function (x, y) {
+            if (sc) { var d = cmpSort(x.k, y.k, dir); if (d) return d; }
+            var a = x.r, b = y.r;
             var pa = dateOnly(a[CFG.planField]), pb = dateOnly(b[CFG.planField]);
             if (pa && !pb) return -1;
             if (!pa && pb) return 1;
             if (pa !== pb) return pa < pb ? -1 : 1;
             return byJa(norm(a[CFG.customerField]), norm(b[CFG.customerField]));
         });
+        return keyed.map(function (x) { return x.r; });
     }
 
     function renderList() {
@@ -640,9 +651,148 @@
             // タスク（表示だけ）は受注車両のすぐ右（固定列の隣）に置く
             if (f.api === CFG.vehicleField && taskCfg()) cols.push({ tasks: true, label: "タスク" });
         });
-        return cols;
+        // 見出しの「固定」で固定した列（v=20261201d）: 既定の固定列（行頭・顧客名・受注車両）のうち最後のもののすぐ後ろへ、固定した順に寄せる
+        var pins = state.pins || [];
+        if (!pins.length) return cols;
+        var picked = [], rest = [];
+        pins.forEach(function (k) {
+            cols.forEach(function (c) { if (!c.pinned && !fixedSticky(c) && colKey(c) === k) { c.pinned = true; picked.push(c); } });
+        });
+        cols.forEach(function (c) { if (!c.pinned) rest.push(c); });
+        var at = 0;
+        rest.forEach(function (c, i) { if (fixedSticky(c)) at = i + 1; });
+        return rest.slice(0, at).concat(picked, rest.slice(at));
     }
-    function isSticky(col) { return col.head || (col.f && (col.f.api === CFG.customerField || col.f.api === CFG.vehicleField)); }
+    // 既定の固定列（外せない）
+    function fixedSticky(col) { return !!(col.head || (col.f && (col.f.api === CFG.customerField || col.f.api === CFG.vehicleField))); }
+    function isSticky(col) { return fixedSticky(col) || !!col.pinned; }
+    // 列を名前で指す（並び替え・固定の保存、描き直した後の選び直しに使う）
+    function colKey(c) {
+        if (!c) return "";
+        if (c.head) return "__head";
+        if (c.tasks) return "__tasks";
+        if (c.extra) return "x:" + c.extra;
+        return c.f ? c.f.api : "";
+    }
+
+    // ---- 見出しの並び替え・列の固定（v=20261201d）。この端末・アカウントごとに覚える（localStorage。使えなくても動く）
+    function loadGridPrefs() {
+        state.sort = null;
+        state.pins = [];
+        var p = null;
+        try { p = JSON.parse(lsGet(storageKey("gridPrefs")) || "null"); } catch (e) { p = null; }
+        if (!p || typeof p !== "object") return;
+        // 今の表に在る列（対応表に在り、CRM に在る）だけを受ける（ここでは state.pins が空なので元の並びの列）
+        var known = {};
+        try { gridCols().forEach(function (c) { known[colKey(c)] = fixedSticky(c) ? "fixed" : "free"; }); } catch (e) { return; }
+        try {
+            if (p.sort && typeof p.sort.key === "string" && known[p.sort.key] && (p.sort.dir === 1 || p.sort.dir === -1)) {
+                state.sort = { key: p.sort.key, dir: p.sort.dir };
+            }
+            if (Array.isArray(p.pins)) {
+                p.pins.forEach(function (k) {
+                    if (typeof k === "string" && known[k] === "free" && state.pins.indexOf(k) === -1) state.pins.push(k);
+                });
+            }
+        } catch (e) { state.sort = null; state.pins = []; }
+    }
+    function saveGridPrefs() {
+        try { lsSet(storageKey("gridPrefs"), JSON.stringify({ sort: state.sort || null, pins: state.pins || [] })); } catch (e) { /* 使えなくても動く */ }
+    }
+    // 並べている列（表に無くなった列なら並べない）
+    function sortCol() {
+        if (!state.sort) return null;
+        var cols = gridCols();
+        for (var i = 0; i < cols.length; i++) if (colKey(cols[i]) === state.sort.key) return cols[i];
+        return null;
+    }
+    // 並べるための値。空は null（昇順・降順とも最後）。{ n: 数, s: 文字, raw: 文字を文字コードで比べる }
+    function sortValue(c, r) {
+        var v;
+        if (c.head) { var p = progressOf(mergedRow(r)); return p.m ? { n: p.n / p.m, s: "" } : null; }
+        if (c.tasks) {
+            // 未完了の件数 → いちばん近い期限（期限なしは後ろ）。0 件・読めていないものは空
+            var t = taskSumOf(r.id);
+            if (!t || !t.n) return null;
+            return { n: t.n, s: t.due || "9999-99-99", raw: true };
+        }
+        if (c.extra) { v = norm(r[c.extra]).trim(); return v ? { n: 0, s: v } : null; }
+        var f = c.f;
+        if (!f) return null;
+        if (f.kind === "lookup") { v = lookupText(r, f.api); return (v && v !== "—") ? { n: 0, s: v } : null; }
+        if (f.kind === "number") { v = parseFloat(norm(r[f.api])); return isNaN(v) ? null : { n: v, s: "" }; }
+        if (f.kind === "display") {
+            v = f.date ? dateOnly(r[f.api]) : String(norm(r[f.api])).trim();
+            return v ? { n: 0, s: v, raw: !!f.date } : null;
+        }
+        v = cellVal(r, f);   // 入力中で未保存の値も含める
+        if (f.kind === "bool") return { n: v ? 0 : 1, s: "" };   // 済（✔）→ 未 が昇順
+        if (f.kind === "date") return v ? { n: 0, s: String(v), raw: true } : null;
+        v = String(v === null || v === undefined ? "" : v).trim();
+        if (!v) return null;
+        if (f.kind === "pick" && f.options && f.options.length) {
+            // 選択肢の順。比べるときは空白を除く（field44 の表示名と内部値の違い）。選択肢に無い値は後ろで五十音
+            var strip = function (x) { return String(x).replace(/[\s　]/g, ""); };
+            var idx = f.options.map(strip).indexOf(strip(v));
+            return idx === -1 ? { n: f.options.length, s: v } : { n: idx, s: "" };
+        }
+        return { n: 0, s: v };
+    }
+    function cmpSort(a, b, dir) {
+        if (!a && !b) return 0;
+        if (!a) return 1;
+        if (!b) return -1;
+        var d = 0;
+        if (a.n !== b.n) d = a.n < b.n ? -1 : 1;
+        else if (a.s !== b.s) d = (a.raw || b.raw) ? (a.s < b.s ? -1 : 1) : byJa(a.s, b.s);
+        return d * dir;
+    }
+    // 見出しの文字を押した: 昇順 → 降順 → 元の並び
+    function cycleSort(ci) {
+        var c = state.gridCols[ci];
+        if (!c) return;
+        var key = colKey(c);
+        if (!state.sort || state.sort.key !== key) state.sort = { key: key, dir: 1 };
+        else if (state.sort.dir === 1) state.sort = { key: key, dir: -1 };
+        else state.sort = null;
+        saveGridPrefs();
+        redrawGrid();
+    }
+    // 見出しの「固定」を押した: 固定する（左の固定列のすぐ後ろへ）／外す（元の位置へ）
+    function togglePin(ci) {
+        var c = state.gridCols[ci];
+        if (!c || fixedSticky(c)) return;
+        var key = colKey(c), i = (state.pins || []).indexOf(key);
+        if (!state.pins) state.pins = [];
+        if (i !== -1) state.pins.splice(i, 1);
+        else {
+            // 固定列が表の幅の半分を超えるなら、それ以上は固定しない
+            var wrap = $("grid-wrap");
+            if (wrap) {
+                var w = 0;
+                state.gridCols.forEach(function (cc, k) {
+                    if (!isSticky(cc)) return;
+                    var t = wrap.querySelector("th[data-c='" + k + "']");
+                    if (t) w += t.getBoundingClientRect().width;
+                });
+                var th = wrap.querySelector("th[data-c='" + ci + "']");
+                var add = th ? th.getBoundingClientRect().width : 0;
+                if (w + add > wrap.clientWidth / 2) {
+                    setGridMessage("固定した列が表の幅の半分を超えるため、「" + c.label + "」は固定できません（ほかの列の固定を外してください）。");
+                    return;
+                }
+            }
+            state.pins.push(key);
+        }
+        saveGridPrefs();
+        redrawGrid();
+    }
+    // 表を描き直す（選んでいたセルは同じ行・同じ列で選び直す。行ごとの入力・保存の状態は state.meta に id で残っている）
+    function redrawGrid() {
+        var pos = captureListPos();
+        renderList();
+        restoreListPos(pos);
+    }
 
     function renderGrid(rows) {
         state.gridView = rows;
@@ -650,7 +800,14 @@
         var cols = state.gridCols;
         var h = "<div class='grid-wrap' id='grid-wrap' tabindex='0' role='grid' aria-label='未納車の表'><table class='grid'><thead><tr>";
         cols.forEach(function (c, ci) {
-            h += "<th class='" + (isSticky(c) ? "sticky" : "") + ((c.f && !editable(c.f, {}) && c.f.kind !== "text") || c.tasks ? " th-ro" : "") + "' data-c='" + ci + "'>" + esc(c.label) + "</th>";
+            // 見出しを押すと並び替え（▲ 昇順 / ▼ 降順）。既定の固定列のほかは「固定」ボタン
+            var sorted = state.sort && state.sort.key === colKey(c);
+            var arrow = sorted ? (state.sort.dir === 1 ? "▲" : "▼") : "";
+            var pin = fixedSticky(c) ? "" : "<button type='button' class='th-pin" + (c.pinned ? " on" : "") + "' data-pin='" + ci + "' tabindex='-1' aria-pressed='" + (c.pinned ? "true" : "false") +
+                "' title='" + (c.pinned ? "固定を外す" : "この列を左に固定") + "'>" + (c.pinned ? "固定中" : "固定") + "</button>";
+            h += "<th class='" + (isSticky(c) ? "sticky" : "") + ((c.f && !editable(c.f, {}) && c.f.kind !== "text") || c.tasks ? " th-ro" : "") + (sorted ? " th-sorted" : "") +
+                "' data-c='" + ci + "' title='押すと並び替え（昇順 → 降順 → 元の並び）'" + (sorted ? " aria-sort='" + (state.sort.dir === 1 ? "ascending" : "descending") + "'" : "") + ">" +
+                "<span class='th-label'>" + esc(c.label) + "</span>" + (arrow ? "<span class='th-arrow'>" + arrow + "</span>" : "") + pin + "</th>";
         });
         h += "</tr></thead><tbody>";
         rows.forEach(function (row, ri) {
@@ -991,6 +1148,17 @@
         }
         if (t.classList && t.classList.contains("rs-btn")) { e.preventDefault(); resolveRow(t.getAttribute("data-id"), t.getAttribute("data-api"), t.getAttribute("data-rs")); return; }
         if (t.classList && t.classList.contains("cell-editor")) return; // 編集中の入力欄の中
+        // 見出し: 「固定」ボタンは列の固定、ほかは並び替え（左ボタンだけ）。編集中のセルは先に確定する
+        // （日付が読めないなど確定できなければ、並び替え・固定はしない）
+        var th = t.closest ? t.closest("#grid-wrap th") : null;
+        if (th) {
+            e.preventDefault();
+            if (e.button !== undefined && e.button !== 0) return;
+            if (state.editing && !finishEdit(true, false)) return;
+            var hc = Number(th.getAttribute("data-c"));
+            if (t.closest(".th-pin")) togglePin(hc); else cycleSort(hc);
+            return;
+        }
         var td = t.closest ? t.closest("#grid-wrap td") : null;
         if (!td) return;
         e.preventDefault(); // フォーカスは表に置く（入力欄の blur で確定する）
@@ -1402,8 +1570,11 @@
     function captureListPos() {
         var wrap = $("grid-wrap");
         var p = { left: wrap ? wrap.scrollLeft : 0, top: wrap ? wrap.scrollTop : 0, winY: window.scrollY,
-            hadFocus: !!wrap && document.activeElement === wrap, activeId: null, activeC: null };
-        if (state.gridMode && state.active && state.gridView[state.active.r]) { p.activeId = state.gridView[state.active.r].id; p.activeC = state.active.c; }
+            hadFocus: !!wrap && document.activeElement === wrap, activeId: null, activeC: null, activeKey: "" };
+        if (state.gridMode && state.active && state.gridView[state.active.r]) {
+            p.activeId = state.gridView[state.active.r].id; p.activeC = state.active.c;
+            p.activeKey = colKey(state.gridCols[state.active.c]);   // 列の固定で位置が変わっても同じ列を選び直す
+        }
         return p;
     }
     function restoreListPos(p) {
@@ -1414,7 +1585,10 @@
             if (p.activeId !== null) {
                 var ri = -1;
                 state.gridView.forEach(function (r, i) { if (String(r.id) === String(p.activeId)) ri = i; });
-                if (ri !== -1) setActive(ri, Math.min(p.activeC, state.gridCols.length - 1), true);
+                var ci = -1;
+                if (p.activeKey) state.gridCols.forEach(function (c, i) { if (colKey(c) === p.activeKey) ci = i; });
+                if (ci === -1) ci = Math.min(p.activeC, state.gridCols.length - 1);
+                if (ri !== -1) setActive(ri, ci, true);
             }
             if (p.hadFocus && wrap) wrap.focus({ preventScroll: true });
         }
