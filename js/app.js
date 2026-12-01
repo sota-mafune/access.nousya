@@ -1,7 +1,7 @@
 /*
  * 納車行程管理ウィジェット（Zoho CRM の Web タブに置く外部ホストのウィジェット）
  *
- * ① 未納車一覧: ログインしているアカウントが担当（Owner）で、納車完了でなく、売却区分に「ＡＡ」を含まない受注車両。納車予定が近い順。
+ * ① 未納車一覧: ログインしているアカウントが担当（Owner）で、納車完了でなく、売却区分が「一般」の受注車両。納車予定が近い順。
  *    画面の上の「担当」（受注車両の 担当 field4）で絞る。選んだ担当はこの端末に覚える。管理者は全件・店舗でも絞れる。
  * ② 1台の画面: 本番ビュー「未納車_岩槻店」の列の順（js/config.js）に項目を並べ、その場で入れて保存。変えた項目だけを送る。
  *    送る前に最新を読み直し、開いた後に他で変わっていれば送らない。送った後に読み戻して画面に出す。
@@ -233,7 +233,7 @@
     function listFields(withNames) {
         var want = ["id", CFG.ownerField, "Modified_Time", CFG.vehicleField, CFG.customerField, CFG.staffField, CFG.storeField,
             CFG.planField, CFG.doneField, CFG.categoryField, CFG.editorField, CFG.editedAtField];
-        if (CFG.excludeContains) want.push(CFG.excludeContains.api);
+        if (CFG.onlyEquals) want.push(CFG.onlyEquals.api);
         CFG.fields.forEach(function (f) {
             if (f.api) want.push(f.api);
             if (f.when) Object.keys(f.when).forEach(function (k) { want.push(k); });
@@ -316,7 +316,7 @@
         fillSelectors();
         var warns = [];
         if (!state.namesInList) warns.push("商談データ（商談名）を一覧では読めませんでした（「—」と表示）。1台の画面では表示します。");
-        if (!got.exServer) warns.push("売却区分（ＡＡ）の絞り込みを CRM 側でできなかったため、読んだ後に外しています。");
+        if (!got.exServer) warns.push("売却区分（一般）の絞り込みを CRM 側でできなかったため、読んだ後に外しています。");
         if (taskCfg() && !state.taskSum) warns.push("タスクを一覧では読めませんでした（「—」と表示）。1台の画面で確かめてください。");
         if (warns.length) setNotice("list-notice", "warn", warns.map(esc).join("<br>"));
         renderList();
@@ -330,15 +330,13 @@
         // （上限で切れて自分の車が黙って落ちるため）。エラーとして出す
         var where = state.isAdmin ? notDone
             : notDone + " and " + CFG.ownerField + " = '" + String(state.user.id).replace(/[^0-9]/g, "") + "'";
-        // 売却区分に「ＡＡ」を含むものを外す（本番ビュー「未納車_岩槻店」の not_contains）。
-        // 空の車両は出したいので is null を or で明示する（COQL の not like が空をどう扱うかに頼らない）。
-        // not like は % を両端に付けたときだけ「含まない」になる
-        var ex = CFG.excludeContains, exWhere = "";
+        // 売却区分が「一般」のものだけを出す（2026-12-01 先方の指示。空・ＡＡ・リース・業者・社割は出さない）
+        var ex = CFG.onlyEquals, exWhere = "";
         if (ex && exists(ex.api)) {
             var lit = String(ex.value).replace(/'/g, "\\'");
-            exWhere = " and (" + ex.api + " is null or " + ex.api + " not like '%" + lit + "%')";
+            exWhere = " and " + ex.api + " = '" + lit + "'";
         }
-        // 読み方は順に試す: ①商談名も・ＡＡも CRM で ②商談名を外す ③ＡＡを手元で ④両方とも外す。
+        // 読み方は順に試す: ①商談名も・一般の絞り込みも CRM で ②商談名を外す ③一般の絞り込みを手元で ④両方とも外す。
         // 外したものは表示（「—」）と手元の絞り込みで補うので、行の絞り込み（納車完了・担当者）は同じで車は欠けない
         var tries = [{ n: true, x: true }, { n: false, x: true }, { n: true, x: false }, { n: false, x: false }];
         if (!exWhere) tries = [{ n: true, x: false }, { n: false, x: false }];
@@ -357,12 +355,11 @@
         try { tasks = await fetchTaskSummary(rows); } catch (eTask) { tasks = null; }
         return { rows: rows, names: used.n, exServer: !exWhere || used.x, tasks: tasks };
     }
-    // 一覧から外す車両か（売却区分に「ＡＡ」を含む）。CRM 側で絞れなかったときもここで外す
+    // 一覧から外す車両か（売却区分が「一般」でない）。CRM 側で絞れなかったときもここで外す
     function excludedRow(r) {
-        var ex = CFG.excludeContains;
+        var ex = CFG.onlyEquals;
         if (!ex || !exists(ex.api)) return false;
-        var v = norm(r[ex.api]);
-        return typeof v === "string" && v.indexOf(ex.value) !== -1;
+        return String(norm(r[ex.api]) || "").trim() !== ex.value;
     }
 
     // ---------------------------------------------------------------- タスク（CRM 標準の Tasks）
