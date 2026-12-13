@@ -33,6 +33,7 @@ var NOUSYA_CONFIG = {
     customerField: "field3",           // 顧客名
     vehicleField: "Name",              // 受注車両（車種）
     categoryField: "field50",          // 区分
+    contractField: "field32",          // 成約日。納車済み一覧の「納車日が空」は成約日のある車だけ（v=20261214b から）
     // 一覧に出す車両（2026-12-01 先方の指示）: 売却区分（field23、文字）が「一般」と同じものだけ。
     // ＡＡ・リース・業者・社割・空の車両は出さない（v=20261201c から。それまでは「ＡＡ」を含むものを外すだけ）
     onlyEquals: { api: "field23", value: "一般" },

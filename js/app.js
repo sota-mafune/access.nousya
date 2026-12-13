@@ -394,7 +394,10 @@
             var conds = ["(" + CFG.doneField + " = true)"];
             if (ownerCond) conds.push(ownerCond);
             if (withEx && exCond) conds.push(exCond);
-            conds.push(range.nodate ? df + " is null" : "(" + df + " >= '" + range.from + "' and " + df + " <= '" + range.to + "')");
+            // 「納車日が空」は成約日のある車だけ（12/14 本番: 納車日が空の納車済み 2,763 台のうち 2,724 台は成約日も空の古い車。
+            // 納車日は 2026-11 から入っている。古い車まで出すと重く、直す相手でもないので外す）
+            if (range.nodate) { conds.push(df + " is null"); conds.push(CFG.contractField + " is not null"); }
+            else conds.push("(" + df + " >= '" + range.from + "' and " + df + " <= '" + range.to + "')");
             return andNest(conds);
         }
         // 読み方は順に試す: ①商談名も・一般の絞り込みも CRM で ②商談名を外す ③一般の絞り込みを手元で ④両方とも外す。
@@ -414,6 +417,7 @@
         rows = rows.filter(function (r) {
             if (excludedRow(r)) return false;
             if (page !== "done") return !normBool(r[CFG.doneField]);
+            if (range.nodate && !dateOnly(r[CFG.contractField])) return false;
             return normBool(r[CFG.doneField]) && inRange(dateOnly(r[df]), range);
         });
         // タスク（未完了の件数・いちばん近い期限）。読めなくても車の一覧は出す（列は「—」）
@@ -456,7 +460,7 @@
             var lb = i === 0 ? "今月（" + monthLabel(k) + "）" : i === 1 ? "先月（" + monthLabel(k) + "）" : monthLabel(k);
             h += "<option value='" + k + "'>" + esc(lb) + "</option>";
         }
-        h += "<option value='__nodate__'>納車日が空</option>";
+        h += "<option value='__nodate__'>納車日が空（成約日あり）</option>";
         sel.innerHTML = h;
         if (!state.doneMonth) state.doneMonth = monthKey(0);
         sel.value = state.doneMonth;
