@@ -224,3 +224,69 @@ table.grid td.c-head-rs { min-width: 300px; max-width: 360px; vertical-align: to
 .rs b { color: #1f3864; }
 .rs-btn { font-size: 14px; padding: 4px 8px; margin: 4px 4px 0 0; border: 1px solid #1f3864; color: #1f3864; background: #fff; border-radius: 4px; min-height: 32px; }
 .notice .rs { margin-top: 8px; }
+
+/* 納車ステージのチップ（v=20261214a）。背景は Zoho の選択肢の色（js/config.js の stageColors。app.js が style で入れる）。
+   色なし（登録書類待ち）は枠線だけ */
+.stage-chip {
+    display: inline-block; font-size: 14px; font-weight: bold; line-height: 1.4; padding: 1px 8px; margin-right: 6px;
+    border: 1px solid #9aa5b5; border-radius: 10px; background: #fff; color: #222; white-space: nowrap; vertical-align: middle;
+}
+.stage-chip.stage-plain { background: #fff; color: #222; border-color: #9aa5b5; }
+table.grid td.c-head .pn-sub { font-size: 13px; font-weight: normal; color: #555; margin-right: 6px; }
+table.grid td.c-head .pn-empty { font-size: 15px; font-weight: bold; color: #888; margin-right: 6px; }
+.car-prog .stage-chip { margin-right: 0; }
+.detail-stage { margin: 2px 0; }
+.detail-stage:empty { display: none; }
+.bar .stage-chip.stage-plain { background: transparent; color: #fff; border-color: #fff; }
+
+/* ページの切り替え（v=20261214a） */
+.tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.tab {
+    font-size: 17px; padding: 8px 14px; min-height: 44px; border: 1px solid #fff; border-radius: 6px;
+    background: transparent; color: #fff;
+}
+.tab.on { background: #fff; color: #1f3864; font-weight: bold; }
+.tab:focus-visible { outline: 2px solid #ffe08a; outline-offset: 2px; }
+.quick { font-size: 16px; display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px 2px 10px; border: 1px solid #1f3864; border-radius: 6px; background: #fff; }
+.quick b { color: #1f3864; }
+.quick .btn-sub { min-height: 36px; padding: 4px 10px; }
+
+/* ダッシュボード（読むだけ。v=20261214a）。大きな数字のカードと CSS だけの棒 */
+.dash { padding-bottom: 12px; }
+.dash-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.dash-row { display: grid; grid-template-columns: 1fr; gap: 10px; margin-top: 10px; }
+@media (min-width: 900px) { .dash-row { grid-template-columns: 2fr 1fr; } }
+.dcard {
+    display: flex; flex-direction: column; gap: 4px; text-align: left; background: #fff; border: 1px solid #c9d1dc; border-radius: 8px;
+    padding: 12px 14px; font-size: 16px; color: #222; font-family: inherit;
+}
+.dcard-nav { cursor: pointer; }
+.dcard-nav:hover, .dcard-nav:focus { border-color: #1f3864; outline: none; box-shadow: 0 0 0 2px rgba(31,56,100,.2); }
+.dcard-label { font-weight: bold; font-size: 16px; color: #1f3864; }
+.dcard-num { font-size: 34px; font-weight: bold; color: #1f3864; line-height: 1.2; }
+.dcard-num small { font-size: 17px; font-weight: normal; }
+.dcard-sub { font-size: 14px; color: #555; }
+.dcard-at { font-size: 14px; color: #555; margin-top: 4px; }
+.dcard-alert { border-color: #b0281a; background: #fdecea; }
+.dcard-alert .dcard-label, .dcard-alert .dcard-num { color: #b0281a; }
+.dsec { background: #fff; border: 1px solid #c9d1dc; border-radius: 8px; padding: 12px 14px; margin-top: 10px; }
+.dash-row .dsec { margin-top: 0; }
+.dsec h2 { font-size: 17px; margin: 0 0 8px; color: #1f3864; }
+.dcmp-row, .dstage {
+    display: flex; align-items: center; gap: 10px; width: 100%; padding: 6px 4px; margin: 0; text-align: left;
+    background: #fff; border: 1px solid transparent; border-radius: 6px; font-size: 16px; color: #222; font-family: inherit;
+}
+.dcmp-label, .dstage-label { flex: 0 0 170px; font-weight: bold; }
+.dbar { flex: 1; height: 18px; border: 1px solid #c9d1dc; border-radius: 4px; background: #f3f5f8; overflow: hidden; display: block; min-width: 60px; }
+.dbar-fill { display: block; height: 100%; min-width: 0; border-radius: 3px 0 0 3px; box-sizing: border-box; }
+.dbar-this { background: #1f3864; }
+.dbar-last { background: #9aa5b5; }
+.dcmp-num { flex: 0 0 70px; text-align: right; font-size: 20px; font-weight: bold; color: #1f3864; }
+.dcmp-num small { font-size: 15px; font-weight: normal; }
+.dtable { border-collapse: collapse; width: 100%; font-size: 16px; }
+.dtable th, .dtable td { padding: 6px 10px; border-bottom: 1px solid #d5dbe3; text-align: left; }
+.dtable th { background: #1f3864; color: #fff; font-size: 15px; }
+.dtable td.num, .dtable th:not(:first-child) { text-align: right; }
+.dtable tfoot td { font-weight: bold; background: #eef1f5; }
+.dtable td.dover { color: #b0281a; font-weight: bold; background: #fdecea; }
+@media (max-width: 519px) { .dcmp-label, .dstage-label { flex-basis: 110px; } }
