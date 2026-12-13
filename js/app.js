@@ -5,6 +5,9 @@
  *    画面の上の「担当」（受注車両の 担当 field4）で絞る。選んだ担当はこの端末に覚える。管理者は全件・店舗でも絞れる。
  * ② 1台の画面: 本番ビュー「未納車_岩槻店」の列の順（js/config.js）に項目を並べ、その場で入れて保存。変えた項目だけを送る。
  *    送る前に最新を読み直し、開いた後に他で変わっていれば送らない。送った後に読み戻して画面に出す。
+ * ③ ページの切り替え（v=20261214a）: 未納車一覧 / 納車済み一覧（納車完了がオンで、納車日がその月の車）/ ダッシュボード（読むだけ）。
+ *    納車済み一覧は未納車一覧と同じ表・カード・1台の画面を使う（state.rows を表示中のページの行にする）。
+ *    行頭に納車ステージのチップ（色は js/config.js の stageColors）。
  *
  * 項目の対応は js/config.js（NOUSYA_CONFIG）だけに書く。このファイルは会社に依らない。
  * 秘密情報・組織の id はここに書かない（必要なものは実行時に SDK で読む）。
@@ -38,7 +41,13 @@
         taskSum: null,         // 受注車両の id → { n: 未完了の件数, due: いちばん近い期限 }。読めなければ null（表は「—」）
         lastRefresh: 0, refreshSkip: "", refreshSeq: 0, refreshing: false, flashChanged: {},
         sort: null,            // 見出しで選んだ並び { key: 列の名前（colKey）, dir: 1 昇順 / -1 降順 }。null は元の並び
-        pins: [],              // 見出しの「固定」で固定した列の名前（固定した順）
+        sorts: { open: null, done: null },   // ページごとの並び（state.sort は表示中のページのもの）
+        pins: [],              // 見出しの「固定」で固定した列の名前（固定した順。ページで共通）
+        page: "open",          // 表示中のページ: open 未納車一覧 / done 納車済み一覧 / dash ダッシュボード
+        doneMonth: "",         // 納車済み一覧の月（"YYYY-MM"、"__nodate__" は納車日が空）。"" は今月
+        quick: null,           // ダッシュボードのカードから移ったときの未納車一覧の絞り込み { key, label }
+        openCache: null,       // 未納車一覧で読んだ行（ダッシュボードで使い回す）{ rows, at, exServer, truncated }
+        dash: null,            // ダッシュボードの元の行 { open, openAt, done, doneAt, exServer, truncated }
         cur: null              // 開いている1台: { id, base, values, seq }
     };
 
@@ -176,6 +185,10 @@
         state.staff = lsGet(storageKey("staff")) || "";
         state.store = state.isAdmin ? (lsGet(storageKey("store")) || "") : "";
         $("store-wrap").hidden = !state.isAdmin;
+        // 覚えているページ（v=20261214a。使えなくても未納車一覧で動く）
+        var pg = lsGet(storageKey("page"));
+        state.page = (pg === "done" || pg === "dash") ? pg : "open";
+        fillMonthSelect();
         loadGridPrefs();          // 表の並び替え・列の固定（項目の一覧と管理者かどうかを読んだ後に。無い列の保存値は捨てる）
         $("who").textContent = state.isAdmin ? "管理者（全件）" : (state.user.full_name || "") + " の担当分";
         // 「入れた方」（項目がある環境だけ）。既定は選んでいる担当
@@ -252,10 +265,12 @@
         return out;
     }
 
-    async function coqlAll(where, withNames) {
+    // info.truncated: 上限（MAX_ROWS）で切ったか（v=20261214a から state.truncated は読んだ側が入れる。
+    // ダッシュボードが2つの一覧を読むので、読むたびに state を書き換えない）
+    async function coqlAll(where, withNames, info) {
         var cols = listFields(withNames).join(", ");
         var out = [], offset = 0;
-        state.truncated = false;
+        if (info) info.truncated = false;
         while (true) {
             var q = "select " + cols + " from " + CFG.module + " where " + where + " order by id asc limit " + offset + ", " + PAGE;
             var res = await ZOHO.CRM.API.coql({ select_query: q });
@@ -263,7 +278,7 @@
                 out = out.concat(res.data);
                 if (res.info && res.info.more_records) {
                     offset += PAGE;
-                    if (offset >= MAX_ROWS) { state.truncated = true; break; }
+                    if (offset >= MAX_ROWS) { if (info) info.truncated = true; break; }
                     continue;
                 }
                 break;
@@ -283,7 +298,8 @@
         return Object.keys(res).length === 0;
     }
 
-    async function loadList() {
+    // forceDash: ダッシュボードで、未納車一覧の行を使い回さずに読む（「読み直す」）
+    async function loadList(forceDash) {
         var seq = ++state.listSeq;
         state.viewSeq++;          // 開きかけの1台の結果は捨てる
         // 位置と選んでいるセルを控える（読み直した後に同じ所を見せる）。1台の画面から戻るときは、
@@ -293,25 +309,44 @@
         state.cur = null;
         state.listLoading = true;
         show("view-list");
+        applyPageChrome();
         setNotice("list-notice", "", "");
         $("count").textContent = "";
-        $("list").innerHTML = "<div class='loading'>読み込んでいます…</div>";
+        var isDash = state.page === "dash";
+        $(isDash ? "dash" : "list").innerHTML = "<div class='loading'>読み込んでいます…</div>";
         var got;
         try {
-            got = await fetchRows();
+            got = isDash ? await fetchDash(forceDash === true) : await fetchRows();
         } catch (e) {
             if (seq !== state.listSeq) return;
             state.listLoading = false;
             state.listStale = true;
-            $("list").innerHTML = "";
-            setNotice("list-notice", "error", "一覧を読めませんでした（" + esc(errText(e)) + "）。「読み直す」を押すか、タブを開き直してください。");
+            $(isDash ? "dash" : "list").innerHTML = "";
+            setNotice("list-notice", "error", (isDash ? "ダッシュボードの数字を" : "一覧を") + "読めませんでした（" + esc(errText(e)) + "）。「読み直す」を押すか、タブを開き直してください。");
             return;
         }
         if (seq !== state.listSeq) return; // 後から始まった読み込み・1台の画面がある
         state.listLoading = false;
+        if (isDash) {
+            // ダッシュボードは読むだけ（表の行・入力の状態は持たない）
+            state.dash = got;
+            state.rows = [];
+            state.meta = {};
+            state.listStale = false;
+            markRefreshed();
+            fillSelectors();
+            var dw = [];
+            if (!got.exServer) dw.push("売却区分（一般）の絞り込みを CRM 側でできなかったため、読んだ後に外しています。");
+            if (got.truncated) dw.push("台数が多いため、先頭の " + MAX_ROWS + " 台だけで数えています。");
+            if (dw.length) setNotice("list-notice", "warn", dw.map(esc).join("<br>"));
+            renderList();
+            return;
+        }
         state.namesInList = got.names;
         state.taskSum = got.tasks;
+        state.truncated = got.truncated;
         state.rows = got.rows;
+        if (got.page === "open") state.openCache = { rows: got.rows, at: Date.now(), exServer: got.exServer, truncated: got.truncated };
         state.rows.forEach(function (r) { r.__gen = seq; });
         state.meta = {};          // 表の行ごとの入力・保存の状態（読み直したら空にする。未保存があれば先に画面で確かめている）
         state.listStale = false;
@@ -326,37 +361,138 @@
         restoreListPos(keepPos);
     }
 
-    // 一覧の行を読む（手動の読み直し・自動の読み直しで共通）
-    async function fetchRows() {
+    // 一覧の行を読む（手動の読み直し・自動の読み直し・ダッシュボードで共通）
+    //   opts.page : "open"（未納車。既定は表示中のページ）/ "done"（納車済み）
+    //   opts.range: 納車済みの納車日の範囲 { from, to }（"YYYY-MM-DD"）か { nodate: true }。既定は選んでいる月
+    //   opts.tasks: false ならタスクを読まない（ダッシュボード）／ opts.names: false なら商談名を読まない
+    async function fetchRows(opts) {
+        opts = opts || {};
+        var page = opts.page || (state.page === "done" ? "done" : "open");
         var notDone = "(" + CFG.doneField + " = false)";
         // 管理者は全件。ほかは担当者（Owner）で絞る。絞り込みが通らなくても全件から手元で絞ることはしない
         // （上限で切れて自分の車が黙って落ちるため）。エラーとして出す
-        var where = state.isAdmin ? notDone
-            : notDone + " and " + CFG.ownerField + " = '" + String(state.user.id).replace(/[^0-9]/g, "") + "'";
+        var ownerCond = state.isAdmin ? "" : CFG.ownerField + " = '" + String(state.user.id).replace(/[^0-9]/g, "") + "'";
         // 売却区分が「一般」のものだけを出す（2026-12-01 先方の指示。空・ＡＡ・リース・業者・社割は出さない）
-        var ex = CFG.onlyEquals, exWhere = "";
+        var ex = CFG.onlyEquals, exCond = "";
         if (ex && exists(ex.api)) {
             var lit = String(ex.value).replace(/'/g, "\\'");
-            exWhere = " and " + ex.api + " = '" + lit + "'";
+            exCond = ex.api + " = '" + lit + "'";
+        }
+        var range = null, df = CFG.deliveredField;
+        if (page === "done") {
+            if (!df || !exists(df)) throw new Error("納車日の項目（" + (df || "未設定") + "）が CRM にありません");
+            range = opts.range || doneRange(state.doneMonth || monthKey(0));
+        }
+        function whereOf(withEx) {
+            if (page !== "done") {
+                // 未納車一覧は v=20261201c までと同じ条件の文字のまま（変えていない）
+                var w = state.isAdmin ? notDone : notDone + " and " + ownerCond;
+                return w + (withEx && exCond ? " and " + exCond : "");
+            }
+            // 納車済み: 納車完了 = オン ＋ 担当者 ＋ 一般 ＋ 納車日。COQL は1組の括弧に条件2つまでなので、2つずつ入れ子にする
+            // （docs/knowledge/2026-11-18-coql-three-and-conditions-need-nested-parens.md）
+            var conds = ["(" + CFG.doneField + " = true)"];
+            if (ownerCond) conds.push(ownerCond);
+            if (withEx && exCond) conds.push(exCond);
+            conds.push(range.nodate ? df + " is null" : "(" + df + " >= '" + range.from + "' and " + df + " <= '" + range.to + "')");
+            return andNest(conds);
         }
         // 読み方は順に試す: ①商談名も・一般の絞り込みも CRM で ②商談名を外す ③一般の絞り込みを手元で ④両方とも外す。
-        // 外したものは表示（「—」）と手元の絞り込みで補うので、行の絞り込み（納車完了・担当者）は同じで車は欠けない
+        // 外したものは表示（「—」）と手元の絞り込みで補うので、行の絞り込み（納車完了・担当者・納車日）は同じで車は欠けない
         var tries = [{ n: true, x: true }, { n: false, x: true }, { n: true, x: false }, { n: false, x: false }];
-        if (!exWhere) tries = [{ n: true, x: false }, { n: false, x: false }];
-        var rows = null, used = null, lastErr = null;
+        if (!exCond) tries = [{ n: true, x: false }, { n: false, x: false }];
+        if (opts.names === false) tries = tries.filter(function (t) { return !t.n; });
+        var rows = null, used = null, lastErr = null, info = {};
         for (var i = 0; i < tries.length; i++) {
             try {
-                rows = await coqlAll(where + (tries[i].x ? exWhere : ""), tries[i].n);
+                rows = await coqlAll(whereOf(tries[i].x), tries[i].n, info);
                 used = tries[i];
                 break;
             } catch (e) { lastErr = e; }
         }
         if (!used) throw lastErr;
-        rows = rows.filter(function (r) { return !normBool(r[CFG.doneField]) && !excludedRow(r); });
+        rows = rows.filter(function (r) {
+            if (excludedRow(r)) return false;
+            if (page !== "done") return !normBool(r[CFG.doneField]);
+            return normBool(r[CFG.doneField]) && inRange(dateOnly(r[df]), range);
+        });
         // タスク（未完了の件数・いちばん近い期限）。読めなくても車の一覧は出す（列は「—」）
         var tasks = null;
-        try { tasks = await fetchTaskSummary(rows); } catch (eTask) { tasks = null; }
-        return { rows: rows, names: used.n, exServer: !exWhere || used.x, tasks: tasks };
+        if (opts.tasks !== false) { try { tasks = await fetchTaskSummary(rows); } catch (eTask) { tasks = null; } }
+        return { rows: rows, names: used.n, exServer: !exCond || used.x, tasks: tasks, truncated: !!info.truncated, page: page };
+    }
+    // 条件を2つずつ括弧で入れ子にして and でつなぐ（a and (b and (c and d))）
+    function andNest(list) {
+        if (list.length === 1) return list[0];
+        return "(" + list[0] + " and " + andNest(list.slice(1)) + ")";
+    }
+
+    // ---- 月（納車済み一覧の月の選択・ダッシュボードの今月・先月）
+    // monthKey(0) = 今月、1 = 先月 …（"YYYY-MM"）
+    function monthKey(back) {
+        var d = new Date(), y = d.getFullYear(), m = d.getMonth() - back;
+        while (m < 0) { m += 12; y--; }
+        return y + "-" + pad2(m + 1);
+    }
+    function monthLast(key) {
+        var p = key.split("-").map(Number);
+        return key + "-" + pad2(new Date(p[0], p[1], 0).getDate());
+    }
+    function monthLabel(key) { var p = key.split("-").map(Number); return p[0] + "年" + p[1] + "月"; }
+    function doneRange(key) {
+        if (key === "__nodate__") return { nodate: true };
+        return { from: key + "-01", to: monthLast(key) };
+    }
+    function inRange(d, range) {
+        if (!range) return true;
+        if (range.nodate) return !d;
+        return !!d && d >= range.from && d <= range.to;
+    }
+    // 納車済み一覧の月の選択欄: 今月・先月 … 12か月前、最後に「納車日が空」
+    function fillMonthSelect() {
+        var sel = $("month-select"), h = "";
+        for (var i = 0; i <= 12; i++) {
+            var k = monthKey(i);
+            var lb = i === 0 ? "今月（" + monthLabel(k) + "）" : i === 1 ? "先月（" + monthLabel(k) + "）" : monthLabel(k);
+            h += "<option value='" + k + "'>" + esc(lb) + "</option>";
+        }
+        h += "<option value='__nodate__'>納車日が空</option>";
+        sel.innerHTML = h;
+        if (!state.doneMonth) state.doneMonth = monthKey(0);
+        sel.value = state.doneMonth;
+        if (sel.value !== state.doneMonth) { state.doneMonth = monthKey(0); sel.value = state.doneMonth; }
+    }
+
+    // ---- ページの切り替え（v=20261214a）
+    var PAGE_NAMES = { open: "未納車一覧", done: "納車済み一覧", dash: "ダッシュボード" };
+    // 表示中のページに合わせて、タブ・月の選択・「入れた方」・表とダッシュボードの入れ物を出し分ける
+    function applyPageChrome() {
+        var pg = state.page;
+        document.querySelectorAll("#page-tabs .tab").forEach(function (b) {
+            var on = b.getAttribute("data-page") === pg;
+            b.classList.toggle("on", on);
+            b.setAttribute("aria-selected", on ? "true" : "false");
+        });
+        $("month-wrap").hidden = pg !== "done";
+        $("grid-editor-wrap").hidden = !editorReady() || pg === "dash";
+        $("list").hidden = pg === "dash";
+        $("dash").hidden = pg !== "dash";
+        if (pg === "dash") $("grid-status").hidden = true;
+        var q = pg === "open" ? state.quick : null;
+        $("quick-wrap").hidden = !q;
+        $("quick-label").textContent = q ? q.label : "";
+        state.sort = (pg === "open" || pg === "done") ? (state.sorts[pg] || null) : null;
+    }
+    // タブを押した・ダッシュボードのカードから移る。未保存の入力があれば先に画面の中で知らせる（表の入力の状態は読み直すと消えるため）
+    function switchPage(pg, quick, month) {
+        if (!PAGE_NAMES[pg]) return;
+        guardLeave(function () {
+            state.page = pg;
+            state.quick = pg === "open" ? (quick || null) : null;
+            if (month) { state.doneMonth = month; $("month-select").value = month; }
+            lsSet(storageKey("page"), pg);
+            loadList();
+        }, PAGE_NAMES[pg] + "へ移る");
     }
     // 一覧から外す車両か（売却区分が「一般」でない）。CRM 側で絞れなかったときもここで外す
     function excludedRow(r) {
@@ -455,7 +591,9 @@
 
     function fillSelectors() {
         var staffSet = {}, storeSet = {}, hasNoStaff = false;
-        state.rows.forEach(function (r) {
+        // ダッシュボードは未納車と納車済み（今月・先月）の行から選択肢を作る
+        var src = state.page === "dash" && state.dash ? state.dash.open.concat(state.dash.done) : state.rows;
+        src.forEach(function (r) {
             var s = norm(r[CFG.staffField]).trim();
             if (s) staffSet[s] = true; else hasNoStaff = true;
             var st = norm(r[CFG.storeField]).trim();
@@ -499,21 +637,41 @@
         return { n: n, m: m };
     }
 
+    // 担当・店舗の選択欄で絞る（一覧・ダッシュボードで共通）
+    function passFilter(r) {
+        var s = norm(r[CFG.staffField]).trim();
+        if (state.staff === "__none__") { if (s) return false; }
+        else if (state.staff && s !== state.staff) return false;
+        if (state.isAdmin && state.store && norm(r[CFG.storeField]).trim() !== state.store) return false;
+        return true;
+    }
+    // ダッシュボードのカードから移ったときの絞り込み（未納車一覧だけ。表の上の「解除」で外す）
+    function passQuick(r, q) {
+        if (!q) return true;
+        var plan = dateOnly(r[CFG.planField]);
+        if (q.key === "planMonth") return !!plan && plan.slice(0, 7) === monthKey(0);
+        if (q.key === "overdue") return !!plan && plan < todayStr();
+        if (q.key === "noPlan") return !plan;
+        if (q.key.indexOf("stage:") === 0) return stageKeyOf(stageValueOf(r)) === q.key.slice(6);
+        return true;
+    }
     function filteredRows() {
-        var list = state.rows.filter(function (r) {
-            var s = norm(r[CFG.staffField]).trim();
-            if (state.staff === "__none__") { if (s) return false; }
-            else if (state.staff && s !== state.staff) return false;
-            if (state.isAdmin && state.store && norm(r[CFG.storeField]).trim() !== state.store) return false;
-            return true;
-        });
+        var q = state.page === "open" ? state.quick : null;
+        var list = state.rows.filter(function (r) { return passFilter(r) && passQuick(r, q); });
         // 見出しで選んだ並び（v=20261201d）。値は並べるこの時に一度だけ取る（入力のたびに行は動かない）。
-        // 同じ値どうし・並びを選んでいないときは元の並び（納車予定 → 顧客名）
-        var sc = sortCol(), dir = sc ? state.sort.dir : 0;
+        // 同じ値どうし・並びを選んでいないときは元の並び（未納車は納車予定 → 顧客名、納車済みは納車日の新しい順 → 顧客名）
+        var sc = sortCol(), dir = sc ? state.sort.dir : 0, doneList = state.page === "done", df = CFG.deliveredField;
         var keyed = list.map(function (r) { return { r: r, k: sc ? sortValue(sc, r) : null }; });
         keyed.sort(function (x, y) {
             if (sc) { var d = cmpSort(x.k, y.k, dir); if (d) return d; }
             var a = x.r, b = y.r;
+            if (doneList) {
+                var da = dateOnly(a[df]), db = dateOnly(b[df]);
+                if (da && !db) return -1;
+                if (!da && db) return 1;
+                if (da !== db) return da > db ? -1 : 1;
+                return byJa(norm(a[CFG.customerField]), norm(b[CFG.customerField]));
+            }
             var pa = dateOnly(a[CFG.planField]), pb = dateOnly(b[CFG.planField]);
             if (pa && !pb) return -1;
             if (!pa && pb) return 1;
@@ -524,7 +682,17 @@
     }
 
     function renderList() {
-        var rows = filteredRows(), today = todayStr();
+        if (state.page === "dash") {
+            // ダッシュボード（読むだけ）。表の選択・編集の状態は持たない
+            state.gridMode = false;
+            state.gridView = [];
+            state.active = null;
+            state.editing = null;
+            $("grid-status").hidden = true;
+            renderDash();
+            return;
+        }
+        var rows = filteredRows(), today = todayStr(), doneList = state.page === "done";
         $("count").textContent = rows.length + " 台";
         if (state.truncated) setNotice("list-notice", "warn", "台数が多いため、先頭の " + MAX_ROWS + " 台だけを読んでいます。");
         state.gridMode = isWide();
@@ -533,7 +701,9 @@
         state.active = null;
         state.editing = null;
         if (!rows.length) {
-            $("list").innerHTML = "<div class='empty'>未納車はありません。</div>";
+            var none = !doneList ? (state.quick ? "この絞り込みに当たる未納車はありません。" : "未納車はありません。")
+                : (state.doneMonth === "__nodate__" ? "納車日が空の納車済みの車はありません。" : "この月に納車した車はありません。");
+            $("list").innerHTML = "<div class='empty'>" + esc(none) + "</div>";
             return;
         }
         $("list").classList.toggle("list-grid", state.gridMode);
@@ -542,7 +712,9 @@
         rows.forEach(function (r) {
             var p = progressOf(r), plan = dateOnly(r[CFG.planField]);
             var left = "", leftCls = "";
-            if (plan) {
+            if (doneList) {
+                // 納車済み一覧は納車日を出す（残り日数は出さない）
+            } else if (plan) {
                 var d = daysBetween(today, plan);
                 if (d > 0) { left = "あと " + d + " 日"; leftCls = d <= 7 ? "soon" : ""; }
                 else if (d === 0) { left = "今日"; leftCls = "soon"; }
@@ -557,15 +729,203 @@
             h += "<button type='button' class='car" + chg + "' data-id='" + esc(r.id) + "'>" +
                 "<div class='car-head'><span class='car-name'>" + esc(norm(r[CFG.customerField]) || "（顧客名なし）") + "</span>" +
                 "<span class='car-model'>" + esc(norm(r[CFG.vehicleField])) + "</span></div>" +
-                "<div class='car-plan'>納車予定 <b>" + esc(plan ? fmtDate(plan) : "未定") + "</b>" +
-                (left ? " <span class='left " + leftCls + "'>" + esc(left) + "</span>" : "") + "</div>" +
-                "<div class='car-prog'><span class='pbar'><span style='width:" + pct + "%'></span></span>" +
+                (doneList
+                    ? "<div class='car-plan'>納車日 <b>" + esc(dateOnly(r[CFG.deliveredField]) ? fmtDate(r[CFG.deliveredField]) : "未入力") + "</b></div>"
+                    : "<div class='car-plan'>納車予定 <b>" + esc(plan ? fmtDate(plan) : "未定") + "</b>" +
+                      (left ? " <span class='left " + leftCls + "'>" + esc(left) + "</span>" : "") + "</div>") +
+                "<div class='car-prog'>" + stageChip(stageValueOf(r)) + "<span class='pbar'><span style='width:" + pct + "%'></span></span>" +
                 "<span class='prog-num'>" + p.n + "/" + p.m + "</span></div>" +
                 (tt ? "<div class='car-task" + (taskOverdue(r.id) ? " over" : "") + "'>タスク " + esc(tt) + (taskOverdue(r.id) ? "（期限切れ）" : "") + "</div>" : "") +
                 (sub.length ? "<div class='car-sub'>" + esc(sub.join("　")) + "</div>" : "") +
                 "</button>";
         });
         $("list").innerHTML = h;
+    }
+
+    // ---------------------------------------------------------------- 納車ステージのチップ（v=20261214a）
+    // 色は js/config.js の stageColors（本番の Zoho の選択肢の色）。transparent・色の無い値は枠線だけ。
+    // stageWhiteText の色は文字を白に
+    function stageApi() { return CFG.stageField && exists(CFG.stageField) ? CFG.stageField : ""; }
+    function stripSp(x) { return String(x === null || x === undefined ? "" : x).replace(/[\s　]/g, ""); }
+    function stageOptions() {
+        var f = CFG.stageField ? fieldOf(CFG.stageField) : null;
+        return (f && f.options && f.options.length) ? f.options : Object.keys(CFG.stageColors || {});
+    }
+    // 行の納車ステージ（表で入れている未保存の値も含む）
+    function stageValueOf(r) {
+        var a = stageApi();
+        return a ? String(norm(mergedRow(r)[a])).trim() : "";
+    }
+    // 選択肢の名前にそろえる（空白の違いは同じと見る）。空は ""、選択肢に無い値はそのまま
+    function stageKeyOf(v) {
+        v = String(v || "").trim();
+        if (!v) return "";
+        var opts = stageOptions(), sv = stripSp(v);
+        for (var i = 0; i < opts.length; i++) if (stripSp(opts[i]) === sv) return opts[i];
+        return v;
+    }
+    function stageStyle(name) {
+        var bg = (CFG.stageColors || {})[stageKeyOf(name)] || "";
+        if (!/^#[0-9a-fA-F]{3,8}$/.test(bg)) return { plain: true, bg: "", fg: "" };   // transparent・未設定は枠線だけ
+        var white = (CFG.stageWhiteText || []).indexOf(stageKeyOf(name)) !== -1;
+        return { plain: false, bg: bg, fg: white ? "#fff" : "#222" };
+    }
+    function stageChip(v) {
+        v = String(v || "").trim();
+        if (!v) return "";
+        var s = stageStyle(v);
+        var style = s.plain ? "" : " style='background:" + s.bg + ";border-color:" + s.bg + ";color:" + s.fg + "'";
+        return "<span class='stage-chip" + (s.plain ? " stage-plain" : "") + "'" + style + " title='納車ステージ'>" + esc(v) + "</span>";
+    }
+
+    // ---------------------------------------------------------------- ③ ダッシュボード（読むだけ。v=20261214a）
+    // 元の行は 未納車（未納車一覧と同じ条件。未納車一覧を3分以内に読んでいればその行を使い回す）と
+    // 納車済みの先月1日〜今月末（納車日で）の2つ。担当・店舗の選択欄で手元で絞って数える
+    async function fetchDash(force) {
+        var c = state.openCache, open, openAt, exOpen, trOpen;
+        if (!force && c && Date.now() - c.at < refreshEvery()) {
+            open = c.rows; openAt = c.at; exOpen = c.exServer; trOpen = c.truncated;
+        } else {
+            var go = await fetchRows({ page: "open", tasks: false, names: false });
+            open = go.rows; openAt = Date.now(); exOpen = go.exServer; trOpen = go.truncated;
+            state.openCache = { rows: open, at: openAt, exServer: exOpen, truncated: trOpen };
+        }
+        var gd = await fetchRows({ page: "done", range: { from: monthKey(1) + "-01", to: monthLast(monthKey(0)) }, tasks: false, names: false });
+        return { open: open, openAt: openAt, done: gd.rows, doneAt: Date.now(), exServer: exOpen && gd.exServer, truncated: trOpen || gd.truncated };
+    }
+    function stampText(t) {
+        if (!t) return "";
+        var d = new Date(t);
+        return (d.getMonth() + 1) + "/" + d.getDate() + " " + hhmm(t) + " 時点";
+    }
+    // 数える（担当・店舗の選択欄で絞った後）。日付は端末の今日で見る
+    function dashNumbers() {
+        var D = state.dash, today = todayStr(), thisM = monthKey(0), lastM = monthKey(1);
+        var df = CFG.deliveredField, lf = CFG.leadDaysField;
+        // 未納車一覧で保存して納車完了にした車は、読み直すまで行に残るので、ここでも外す
+        var open = D.open.filter(function (r) { return passFilter(r) && !normBool(r[CFG.doneField]); });
+        var done = D.done.filter(passFilter);
+        var n = { open: open.length, planMonth: 0, overdue: 0, noPlan: 0, doneThis: 0, doneLast: 0, leadSum: 0, leadN: 0, stages: {}, groups: {} };
+        var byStore = state.isAdmin, gField = byStore ? CFG.storeField : CFG.staffField;
+        open.forEach(function (r) {
+            var plan = dateOnly(r[CFG.planField]);
+            var pm = !!plan && plan.slice(0, 7) === thisM, ov = !!plan && plan < today;
+            if (pm) n.planMonth++;
+            if (ov) n.overdue++;
+            if (!plan) n.noPlan++;
+            var sk = stageKeyOf(norm(r[CFG.stageField]));
+            n.stages[sk] = (n.stages[sk] || 0) + 1;
+            var g = norm(r[gField]).trim();
+            var G = n.groups[g] || (n.groups[g] = { open: 0, planMonth: 0, overdue: 0 });
+            G.open++; if (pm) G.planMonth++; if (ov) G.overdue++;
+        });
+        done.forEach(function (r) {
+            var d = dateOnly(r[df]);
+            if (!d) return;
+            if (d.slice(0, 7) === thisM) {
+                n.doneThis++;
+                var v = lf && exists(lf) ? parseFloat(norm(r[lf])) : NaN;
+                if (!isNaN(v)) { n.leadSum += v; n.leadN++; }
+            } else if (d.slice(0, 7) === lastM) n.doneLast++;
+        });
+        n.groupLabel = byStore ? "店舗" : "担当";
+        return n;
+    }
+    function renderDash() {
+        var D = state.dash, box = $("dash");
+        if (!D) { box.innerHTML = ""; return; }
+        var n = dashNumbers(), atO = stampText(D.openAt), atD = stampText(D.doneAt);
+        $("count").textContent = "";
+        function card(label, value, unit, opts) {
+            opts = opts || {};
+            var tag = opts.nav ? "button type='button'" : "div";
+            var endTag = opts.nav ? "button" : "div";
+            return "<" + tag + " class='dcard" + (opts.cls ? " " + opts.cls : "") + (opts.nav ? " dcard-nav" : "") + "'" +
+                (opts.nav ? " data-nav='" + esc(opts.nav) + "' title='押すと一覧で見る'" : "") + ">" +
+                "<span class='dcard-label'>" + esc(label) + "</span>" +
+                "<span class='dcard-num'>" + esc(value) + "<small>" + esc(unit) + "</small></span>" +
+                (opts.sub ? "<span class='dcard-sub'>" + esc(opts.sub) + "</span>" : "") +
+                "<span class='dcard-at'>" + esc(opts.at || "") + "</span></" + endTag + ">";
+        }
+        var h = "<div class='dash-cards'>";
+        h += card("未納車", n.open, " 台", { at: atO, nav: "open" });
+        h += card("納車予定が今月", n.planMonth, " 台", { at: atO, nav: "q:planMonth", sub: monthLabel(monthKey(0)) });
+        h += card("予定を過ぎたのに未納車", n.overdue, " 台", { at: atO, nav: "q:overdue", cls: n.overdue ? "dcard-alert" : "", sub: "納車予定日が今日より前" });
+        h += card("納車予定が空", n.noPlan, " 台", { at: atO, nav: "q:noPlan" });
+        h += "</div>";
+
+        // 今月と先月の納車済みを並べて比べる（棒の長さは2つのうち大きい方を100%）
+        var mx = Math.max(n.doneThis, n.doneLast, 1);
+        function cmpRow(label, v, key, cls) {
+            return "<button type='button' class='dcmp-row dcard-nav' data-nav='done:" + key + "' title='押すと納車済み一覧で見る'>" +
+                "<span class='dcmp-label'>" + esc(label) + "</span>" +
+                "<span class='dbar'><span class='dbar-fill " + cls + "' style='width:" + Math.round(v / mx * 100) + "%'></span></span>" +
+                "<span class='dcmp-num'>" + v + "<small> 台</small></span></button>";
+        }
+        var lead = n.leadN ? (Math.round(n.leadSum / n.leadN * 10) / 10) : null;
+        h += "<div class='dash-row'>";
+        h += "<section class='dsec'><h2>納車済み（今月と先月）</h2>" +
+            cmpRow("今月（" + monthLabel(monthKey(0)) + "）", n.doneThis, monthKey(0), "dbar-this") +
+            cmpRow("先月（" + monthLabel(monthKey(1)) + "）", n.doneLast, monthKey(1), "dbar-last") +
+            "<div class='dcard-at'>" + esc(atD) + "（納車完了がオンで、納車日がその月の車）</div></section>";
+        h += card("今月の納車済みの平均「成約から納車日数」", lead === null ? "—" : String(lead), lead === null ? "" : " 日",
+            { at: atD, nav: "done:" + monthKey(0), sub: n.leadN ? n.leadN + " 台の平均（値が入っている車だけ）" : "値が入っている車がありません" });
+        h += "</div>";
+
+        // 未納車のステージ別（ステージの色の棒。空は「未選択」）
+        var opts = stageOptions(), keys = opts.slice();
+        Object.keys(n.stages).forEach(function (k) { if (k && keys.indexOf(k) === -1) keys.push(k); });
+        keys.push("");
+        var smx = 1;
+        keys.forEach(function (k) { smx = Math.max(smx, n.stages[k] || 0); });
+        h += "<section class='dsec'><h2>未納車のステージ別台数</h2><div class='dstages'>";
+        keys.forEach(function (k) {
+            var v = n.stages[k] || 0, s = k ? stageStyle(k) : { plain: false, bg: "#c9d1dc" };
+            var fill = s.plain ? "background:#fff;border:1px solid #9aa5b5" : "background:" + s.bg;
+            h += "<button type='button' class='dstage dcard-nav' data-nav='q:stage:" + esc(k) + "' title='押すと未納車一覧で見る'>" +
+                "<span class='dstage-label'>" + esc(k || "未選択") + "</span>" +
+                "<span class='dbar'><span class='dbar-fill' style='width:" + Math.round(v / smx * 100) + "%;" + fill + "'></span></span>" +
+                "<span class='dcmp-num'>" + v + "<small> 台</small></span></button>";
+        });
+        h += "</div><div class='dcard-at'>" + esc(atO) + "</div></section>";
+
+        // 店舗別（管理者）・担当別
+        var gk = Object.keys(n.groups).sort(function (a, b) {
+            var d = n.groups[b].open - n.groups[a].open;
+            if (d) return d;
+            if (!a) return 1; if (!b) return -1;
+            return byJa(a, b);
+        });
+        h += "<section class='dsec'><h2>" + esc(n.groupLabel) + "別の未納車</h2>";
+        if (!gk.length) h += "<div class='empty'>未納車はありません。</div>";
+        else {
+            h += "<table class='dtable'><thead><tr><th>" + esc(n.groupLabel) + "</th><th>未納車</th><th>今月の納車予定</th><th>予定過ぎ</th></tr></thead><tbody>";
+            var tot = { open: 0, planMonth: 0, overdue: 0 };
+            gk.forEach(function (g) {
+                var G = n.groups[g];
+                tot.open += G.open; tot.planMonth += G.planMonth; tot.overdue += G.overdue;
+                h += "<tr><td>" + esc(g || "（" + n.groupLabel + "なし）") + "</td><td class='num'>" + G.open + "</td><td class='num'>" + G.planMonth +
+                    "</td><td class='num" + (G.overdue ? " dover" : "") + "'>" + G.overdue + "</td></tr>";
+            });
+            h += "</tbody><tfoot><tr><td>合計</td><td class='num'>" + tot.open + "</td><td class='num'>" + tot.planMonth +
+                "</td><td class='num" + (tot.overdue ? " dover" : "") + "'>" + tot.overdue + "</td></tr></tfoot></table>";
+        }
+        h += "<div class='dcard-at'>" + esc(atO) + "</div></section>";
+        box.innerHTML = h;
+    }
+    // ダッシュボードのカードを押した: その条件で一覧へ移る
+    function dashNav(nav) {
+        if (!nav) return;
+        if (nav === "open") { switchPage("open"); return; }
+        if (nav.indexOf("done:") === 0) { switchPage("done", null, nav.slice(5)); return; }
+        if (nav.indexOf("q:") === 0) {
+            var key = nav.slice(2), label = "";
+            if (key === "planMonth") label = "納車予定が今月";
+            else if (key === "overdue") label = "予定を過ぎたのに未納車";
+            else if (key === "noPlan") label = "納車予定が空";
+            else if (key.indexOf("stage:") === 0) label = "納車ステージ「" + (key.slice(6) || "未選択") + "」";
+            switchPage("open", { key: key, label: label });
+        }
     }
 
     // ---------------------------------------------------------------- ①' 表（広い画面。Excel のように入れる）
@@ -641,7 +1001,8 @@
     }
 
     function gridCols() {
-        var cols = [{ head: true, label: "進み具合" }];
+        // 行頭: 納車ステージのチップと進み具合（v=20261214a。納車ステージの項目が無ければ進み具合だけ）
+        var cols = [{ head: true, label: stageApi() ? "ステージ／進み具合" : "進み具合" }];
         CFG.fields.forEach(function (f) {
             if (!exists(f.api)) return;
             // 店舗（管理者だけ）・仕入No（表に出さない）は条件つき
@@ -676,8 +1037,10 @@
     }
 
     // ---- 見出しの並び替え・列の固定（v=20261201d）。この端末・アカウントごとに覚える（localStorage。使えなくても動く）
+    // 並びはページごと（sort = 未納車一覧、sortDone = 納車済み一覧。v=20261214a）、固定は共通
     function loadGridPrefs() {
         state.sort = null;
+        state.sorts = { open: null, done: null };
         state.pins = [];
         var p = null;
         try { p = JSON.parse(lsGet(storageKey("gridPrefs")) || "null"); } catch (e) { p = null; }
@@ -685,19 +1048,22 @@
         // 今の表に在る列（対応表に在り、CRM に在る）だけを受ける（ここでは state.pins が空なので元の並びの列）
         var known = {};
         try { gridCols().forEach(function (c) { known[colKey(c)] = fixedSticky(c) ? "fixed" : "free"; }); } catch (e) { return; }
+        function okSort(s) { return !!(s && typeof s.key === "string" && known[s.key] && (s.dir === 1 || s.dir === -1)); }
         try {
-            if (p.sort && typeof p.sort.key === "string" && known[p.sort.key] && (p.sort.dir === 1 || p.sort.dir === -1)) {
-                state.sort = { key: p.sort.key, dir: p.sort.dir };
-            }
+            if (okSort(p.sort)) state.sorts.open = { key: p.sort.key, dir: p.sort.dir };
+            if (okSort(p.sortDone)) state.sorts.done = { key: p.sortDone.key, dir: p.sortDone.dir };
             if (Array.isArray(p.pins)) {
                 p.pins.forEach(function (k) {
                     if (typeof k === "string" && known[k] === "free" && state.pins.indexOf(k) === -1) state.pins.push(k);
                 });
             }
-        } catch (e) { state.sort = null; state.pins = []; }
+        } catch (e) { state.sorts = { open: null, done: null }; state.pins = []; }
+        state.sort = (state.page === "open" || state.page === "done") ? state.sorts[state.page] : null;
     }
     function saveGridPrefs() {
-        try { lsSet(storageKey("gridPrefs"), JSON.stringify({ sort: state.sort || null, pins: state.pins || [] })); } catch (e) { /* 使えなくても動く */ }
+        try {
+            lsSet(storageKey("gridPrefs"), JSON.stringify({ sort: state.sorts.open || null, sortDone: state.sorts.done || null, pins: state.pins || [] }));
+        } catch (e) { /* 使えなくても動く */ }
     }
     // 並べている列（表に無くなった列なら並べない）
     function sortCol() {
@@ -709,7 +1075,15 @@
     // 並べるための値。空は null（昇順・降順とも最後）。{ n: 数, s: 文字, raw: 文字を文字コードで比べる }
     function sortValue(c, r) {
         var v;
-        if (c.head) { var p = progressOf(mergedRow(r)); return p.m ? { n: p.n / p.m, s: "" } : null; }
+        if (c.head) {
+            var p = progressOf(mergedRow(r)), ratio = p.m ? p.n / p.m : null;
+            if (!stageApi()) return ratio === null ? null : { n: ratio, s: "" };
+            // 納車ステージの選択肢の順 → 空は最後（昇順・降順とも。e）、同じなら進み具合の割合（t。分母 0 は後ろ）
+            var sv = stageValueOf(r), opts = stageOptions();
+            if (!sv) return ratio === null ? null : { e: true, n: 0, s: "", t: ratio };
+            var si = opts.map(stripSp).indexOf(stripSp(sv));
+            return si === -1 ? { n: opts.length, s: sv, t: ratio === null ? -1 : ratio } : { n: si, s: "", t: ratio === null ? -1 : ratio };
+        }
         if (c.tasks) {
             // 未完了の件数 → いちばん近い期限（期限なしは後ろ）。0 件・読めていないものは空
             var t = taskSumOf(r.id);
@@ -742,9 +1116,12 @@
         if (!a && !b) return 0;
         if (!a) return 1;
         if (!b) return -1;
+        // e: 空のまとまり（行頭の納車ステージが空）。昇順・降順とも最後（その中は t で並べる）
+        if (!!a.e !== !!b.e) return a.e ? 1 : -1;
         var d = 0;
         if (a.n !== b.n) d = a.n < b.n ? -1 : 1;
         else if (a.s !== b.s) d = (a.raw || b.raw) ? (a.s < b.s ? -1 : 1) : byJa(a.s, b.s);
+        else if (a.t !== undefined && b.t !== undefined && a.t !== b.t) d = a.t < b.t ? -1 : 1;
         return d * dir;
     }
     // 見出しの文字を押した: 昇順 → 降順 → 元の並び
@@ -755,6 +1132,7 @@
         if (!state.sort || state.sort.key !== key) state.sort = { key: key, dir: 1 };
         else if (state.sort.dir === 1) state.sort = { key: key, dir: -1 };
         else state.sort = null;
+        if (state.page === "open" || state.page === "done") state.sorts[state.page] = state.sort;
         saveGridPrefs();
         redrawGrid();
     }
@@ -798,7 +1176,7 @@
         state.gridView = rows;
         state.gridCols = gridCols();
         var cols = state.gridCols;
-        var h = "<div class='grid-wrap' id='grid-wrap' tabindex='0' role='grid' aria-label='未納車の表'><table class='grid'><thead><tr>";
+        var h = "<div class='grid-wrap' id='grid-wrap' tabindex='0' role='grid' aria-label='" + (state.page === "done" ? "納車済みの表" : "未納車の表") + "'><table class='grid'><thead><tr>";
         cols.forEach(function (c, ci) {
             // 見出しを押すと並び替え（▲ 昇順 / ▼ 降順）。既定の固定列のほかは「固定」ボタン
             var sorted = state.sort && state.sort.key === colKey(c);
@@ -874,7 +1252,13 @@
             if (m && m.needReload) st += " <button type='button' class='row-reload' data-reload='" + esc(row.id) + "'>読み直す</button>";
             // 1台の画面（タスクの一覧・追加もここ）を開くボタン
             var openBtn = "<button type='button' class='row-open' data-open='" + esc(row.id) + "' title='この車の画面（タスク）を開く'>開く</button>";
-            td.innerHTML = openBtn + "<b class='pn'>" + p.n + "/" + p.m + "</b>" + st;
+            // 納車ステージのチップ（入力中の値も含む。表で選び直したらすぐ変わる）。空なら進み具合 n/m を灰色で。
+            // ステージがあるときも n/m を小さく添える（v=20261214a）
+            var chip = stageChip(stageValueOf(row)), pnTitle = "済んだ項目 " + p.n + "/" + p.m;
+            var prog = !stageApi() ? "<b class='pn'>" + p.n + "/" + p.m + "</b>"
+                : chip ? chip + "<span class='pn pn-sub' title='" + esc(pnTitle) + "'>" + p.n + "/" + p.m + "</span>"
+                : "<span class='pn pn-empty' title='納車ステージ未選択・" + esc(pnTitle) + "'>" + p.n + "/" + p.m + "</span>";
+            td.innerHTML = openBtn + prog + st;
         } else if (c.tasks) {
             cls.push("ro");
             cls.push("c-task");
@@ -1287,7 +1671,9 @@
             setRowError(row, m, "error", "保存できませんでした（" + errText(e) + "）。セルを直すか、もう一度入れると送り直します");
             return;
         }
-        // ここから先は CRM に入った後
+        // ここから先は CRM に入った後。納車済み一覧で保存した（納車完了を外した等）ときは、
+        // ダッシュボードが使い回す未納車の行が古くなるので捨てる（v=20261214a）
+        if (state.page !== "open") state.openCache = null;
         var back = null, backErr = null;
         try { back = await getOne(CFG.module, row.id); } catch (e2) { backErr = e2; }
         if (row.__gen !== gen) return;
@@ -1489,6 +1875,8 @@
     async function autoRefresh() {
         if (state.refreshing) return;
         if (!$("view-detail").hidden) { await refreshDetail(); return; }
+        // 読み直すのは表示中のページだけ（v=20261214a）
+        if (state.page === "dash") { await refreshDash(); return; }
         var listSeq0 = state.listSeq, mySeq = ++state.refreshSeq;
         state.refreshing = true;
         var got;
@@ -1536,6 +1924,8 @@
         Object.keys(state.meta || {}).forEach(function (id) { if (!ids[id]) delete state.meta[id]; });
         state.rows = got.rows;
         state.namesInList = got.names;
+        state.truncated = got.truncated;
+        if (got.page === "open") state.openCache = { rows: got.rows, at: Date.now(), exServer: got.exServer, truncated: got.truncated };
         // タスクが一時的に読めなかったときは前回の値を保つ（列を「—」にしない。警告だけ出す）
         if (got.tasks || !taskCfg()) state.taskSum = got.tasks;
         var until = Date.now() + FLASH_MS, keepFl = {};
@@ -1566,6 +1956,30 @@
             }, FLASH_MS + 50);
         }
     }
+    // ダッシュボードの自動の読み直し（未納車と納車済みの今月・先月を読み直す。使い回しはしない）
+    async function refreshDash() {
+        var listSeq0 = state.listSeq, mySeq = ++state.refreshSeq, y = window.scrollY;
+        state.refreshing = true;
+        var got;
+        try { got = await fetchDash(true); }
+        catch (e) {
+            state.refreshing = false;
+            if (mySeq === state.refreshSeq && listSeq0 === state.listSeq) {
+                state.lastRefresh = Date.now();        // 失敗しても次は3分後（毎回たたかない）
+                state.refreshSkip = "自動の更新に失敗しました（" + errText(e) + "）";
+                showRefreshInfo();
+            }
+            return;
+        }
+        state.refreshing = false;
+        if (mySeq !== state.refreshSeq || listSeq0 !== state.listSeq || $("view-list").hidden || state.page !== "dash") return;
+        state.dash = got;
+        markRefreshed();
+        fillSelectors();
+        renderList();
+        window.scrollTo(0, y);
+    }
+
     // 一覧（表・カード）の見えている位置と選んでいるセルを控える／戻す（自動の読み直し・1台の画面から戻ったとき）
     function captureListPos() {
         var wrap = $("grid-wrap");
@@ -1651,6 +2065,7 @@
         show("view-detail");
         setNotice("detail-notice", "", "");
         $("detail-title").textContent = "読み込んでいます…";
+        $("detail-stage").innerHTML = "";
         $("detail-sub").textContent = "";
         $("items").innerHTML = "";
         $("save-bar").hidden = true;
@@ -1962,7 +2377,18 @@
         return diff;
     }
 
+    // 1台の画面の上部の納車ステージのチップ（v=20261214a）。入力欄で選び直したらすぐ変わる（未保存の値で出す）
+    function updateDetailStage() {
+        var el = $("detail-stage"), a = stageApi();
+        if (!el) return;
+        if (!state.cur || !a) { el.innerHTML = ""; return; }
+        var now = currentValues();
+        var v = Object.prototype.hasOwnProperty.call(now, a) ? now[a] : norm(state.cur.base[a]);
+        el.innerHTML = stageChip(v);
+    }
+
     function updateDirty() {
+        updateDetailStage();
         var n = Object.keys(changedFields()).length;
         var b = $("save-btn");
         b.disabled = n === 0;
@@ -2090,6 +2516,7 @@
         }
         // ここから先は CRM に入った後。読み戻しが失敗しても「保存できませんでした」とは言わない
         state.listStale = true;
+        state.openCache = null;   // ダッシュボードが使い回す未納車の行は古くなる（v=20261214a）
         var back;
         try {
             back = await getOne(CFG.module, cur.id);
@@ -2195,7 +2622,36 @@
             renderList();
         });
         $("grid-editor").addEventListener("change", retryRowsWaitingEditor);
-        $("reload-list").addEventListener("click", function () { guardLeave(loadList, "一覧を読み直す"); });
+        // ページの切り替え（v=20261214a）。表示中のタブをもう一度押しても何もしない（読み直しは「読み直す」で）
+        $("page-tabs").addEventListener("click", function (ev) {
+            var b = ev.target.closest ? ev.target.closest(".tab") : null;
+            if (!b) return;
+            var pg = b.getAttribute("data-page");
+            if (pg === state.page && !(pg === "open" && state.quick)) return;
+            switchPage(pg);
+        });
+        // 納車済み一覧の月。未保存の入力があれば先に確かめる（やめたら選択を元に戻す）
+        $("month-select").addEventListener("change", function () {
+            var v = this.value;
+            this.value = state.doneMonth;
+            guardLeave(function () {
+                state.doneMonth = v;
+                $("month-select").value = v;
+                loadList();
+            }, "納車月を変える");
+        });
+        $("quick-clear").addEventListener("click", function () {
+            commitEditing();
+            state.quick = null;
+            applyPageChrome();
+            renderList();
+        });
+        $("dash").addEventListener("click", function (ev) {
+            var b = ev.target.closest ? ev.target.closest("[data-nav]") : null;
+            if (b) dashNav(b.getAttribute("data-nav"));
+        });
+        // 「読み直す」はダッシュボードでも未納車を使い回さずに読む
+        $("reload-list").addEventListener("click", function () { guardLeave(function () { loadList(true); }, "一覧を読み直す"); });
         $("list").addEventListener("click", function (ev) {
             var b = ev.target.closest ? ev.target.closest(".car") : null;
             if (b) openCar(b.getAttribute("data-id"));
@@ -2217,7 +2673,7 @@
         window.addEventListener("resize", function () {
             clearTimeout(rt);
             rt = setTimeout(function () {
-                if ($("view-list").hidden || !state.rows) return;
+                if ($("view-list").hidden || !state.rows || state.page === "dash") return;
                 if (isWide() !== state.gridMode) { commitEditing(); flushAll(); renderList(); }
                 else if (state.gridMode) placeSticky();
             }, 200);
