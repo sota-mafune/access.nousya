@@ -93,6 +93,21 @@ button { font-family: inherit; cursor: pointer; }
 .items.busy { opacity: .6; }
 button:disabled { cursor: default; opacity: .6; }
 .item-display, .item-number, .item-lookup { background: #f7f8fa; }
+/* 選べる参照（商談データ。v=20261214c） */
+.item-lookup.item-choose { background: #fff; }
+.lk-name { flex: 1 1 200px; min-width: 0; }
+.lk-btn { min-height: 40px; padding: 6px 12px; }
+.lk-btn[hidden] { display: none; }
+.lk-pick { width: 100%; border: 1px solid #9aa5b5; border-radius: 6px; padding: 8px; background: #f7f8fa; }
+.lk-search { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.item-input .lk-search input[type=text] { flex: 1 1 200px; width: auto; }
+.lk-msg { margin: 8px 0 4px; font-size: 14px; color: #333; }
+.lk-warn { color: #8a5a00; }
+.lk-err { color: #b00020; }
+.lk-list { display: flex; flex-direction: column; gap: 6px; max-height: 360px; overflow-y: auto; }
+.lk-cand { text-align: left; font-size: 15px; padding: 8px 10px; border: 1px solid #9aa5b5; border-radius: 6px; background: #fff; color: #222; min-height: 44px; cursor: pointer; }
+.lk-cand small { display: block; font-size: 13px; color: #555; margin-top: 2px; }
+.lk-cand.on { border-color: #1f3864; background: #eef1f5; }
 .item-input textarea { width: 100%; font-size: 17px; padding: 8px 10px; border: 1px solid #9aa5b5; border-radius: 6px; background: #fff; color: #222; font-family: inherit; resize: vertical; min-height: 88px; }
 .clear { font-size: 14px; padding: 6px 10px; border: 1px solid #9aa5b5; background: #fff; border-radius: 6px; min-height: 40px; }
 .check { display: flex; align-items: center; gap: 8px; font-size: 17px; }

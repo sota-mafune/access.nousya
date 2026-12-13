@@ -1778,6 +1778,7 @@
         if (f.kind === "bool") return v ? "✔（入）" : "（空）";
         if (v === null || v === undefined || v === "") return "（空）";
         if (f.kind === "date") return fmtSlash(String(v));
+        if (f.kind === "lookup") return lookupLabel(f.api, String(v));   // 参照は id ではなく商談名で出す
         return String(v);
     }
     function conflictHtml(row, m) {
@@ -1840,6 +1841,7 @@
             if (state.saving || cur.taskBusy) return "保存中のため";
             if (cur.conflicts && Object.keys(cur.conflicts).length) return "選び直しの途中のため";
             if (Object.keys(changedFields()).length) return "保存していない入力があるため";
+            if (cur.lkOpen) return "商談を探している途中のため";
             return "";
         }
         if (state.editing) return "入力中のため";
@@ -2288,12 +2290,24 @@
         $("detail-title").textContent = (norm(rec[CFG.customerField]) || "（顧客名なし）") + "　" + norm(rec[CFG.vehicleField]);
         $("detail-sub").textContent = "進み具合 " + p.n + "/" + p.m + (norm(rec[CFG.staffField]) ? "　担当 " + norm(rec[CFG.staffField]) : "");
         cur.values = {};
+        cur.lkOpen = null;   // 参照を探す欄は描き直しで閉じる
         var h = "";
         CFG.fields.forEach(function (f) {
             if (!exists(f.api)) return;
-            h += "<div class='item item-" + f.kind + "' data-item='" + esc(f.api) + "'><label class='item-label' for='in-" + f.key + "'>" + esc(f.label) +
+            h += "<div class='item item-" + f.kind + (f.choose ? " item-choose" : "") + "' data-item='" + esc(f.api) + "'><label class='item-label' for='in-" + f.key + "'>" + esc(f.label) +
                 (f.note ? "<small>" + esc(f.note) + "</small>" : "") + "</label><div class='item-input'>";
-            if (f.kind === "lookup") {
+            if (f.kind === "lookup" && f.choose) {
+                // 選べる参照（v=20261214c）。選んだ id は隠しの入力欄に持ち、ほかの入力と同じく「未保存」の変更として保存で送る
+                var lid = baseValue(f, rec), lname = lookupText(rec, f.api);
+                cur.values[f.api] = lid;
+                cur.lookupNames = cur.lookupNames || {};
+                if (lid && lname && lname !== "—") cur.lookupNames[lid] = lname;
+                h += "<input type='hidden' class='lk-val' id='in-" + f.key + "' data-api='" + esc(f.api) + "' value='" + esc(lid) + "'>" +
+                    "<span class='ro lk-name' data-lk-name='" + esc(f.api) + "'></span>" +
+                    "<button type='button' class='btn-sub lk-btn' data-lk-open='" + esc(f.api) + "'>選ぶ</button>" +
+                    "<button type='button' class='btn-sub lk-btn' data-lk-clear='" + esc(f.api) + "'>外す</button>" +
+                    "<div class='lk-pick' data-lk-pick='" + esc(f.api) + "' hidden></div>";
+            } else if (f.kind === "lookup") {
                 var lt = lookupText(rec, f.api);
                 h += "<span class='ro'>" + esc(lt || "（紐づけなし）") + "</span>";
             } else if (f.kind === "display") {
@@ -2341,6 +2355,7 @@
             h += "</div></div>";
         });
         $("items").innerHTML = h;
+        CFG.fields.forEach(function (f) { if (f.kind === "lookup" && f.choose && exists(f.api)) syncLookupView(f.api); });
 
         // 入れた方
         var ed = $("editor-wrap");
@@ -2406,11 +2421,14 @@
     function toSend(api, v) {
         if (typeof v === "boolean") return v;
         v = String(v).trim();
+        // 参照は { id } で送り、外すときは null（v=20261214c）
+        if (fieldOf(api).kind === "lookup") return v === "" ? null : { id: v };
         return v === "" ? null : v;
     }
     function sameValue(api, sent, got) {
         var f = null;
         CFG.fields.forEach(function (x) { if (x.api === api) f = x; });
+        if (f && f.kind === "lookup") return (sent && sent.id ? String(sent.id) : "") === lookupId(got, api);
         var g = f ? baseValue(f, got) : norm(got[api]);
         if (typeof g === "string") g = g.trim();
         return (sent === null ? "" : sent) === g;
@@ -2429,6 +2447,102 @@
             }
             el.value = v || "";
         } else el.value = v || "";
+        if (el.classList.contains("lk-val")) syncLookupView(api);
+    }
+
+    // ---- 参照を選ぶ（商談データ。v=20261214c）
+    // 名前は、開いたときの参照の名前・探した候補の商談名から引く（id だけ分かって名前が無ければ「—」）
+    function lookupLabel(api, id) {
+        if (!id) return "（紐づけなし）";
+        var cur = state.cur;
+        if (cur && cur.lookupNames && cur.lookupNames[id]) return cur.lookupNames[id];
+        if (cur && lookupId(cur.base, api) === id) { var t = lookupText(cur.base, api); if (t) return t; }
+        return "—";
+    }
+    function lkEl(attr, api) { return document.querySelector("#items [" + attr + "='" + api + "']"); }
+    function syncLookupView(api) {
+        var inp = document.querySelector("#items input.lk-val[data-api='" + api + "']");
+        if (!inp) return;
+        var id = String(inp.value || ""), base = state.cur ? String(state.cur.values[api] || "") : "";
+        var nm = lkEl("data-lk-name", api);
+        if (nm) nm.textContent = lookupLabel(api, id) + (id !== base ? "（未保存）" : "");
+        var clr = lkEl("data-lk-clear", api);
+        if (clr) clr.hidden = !id;
+    }
+    function setLookup(api, id) {
+        var inp = document.querySelector("#items input.lk-val[data-api='" + api + "']");
+        if (!inp) return;
+        inp.value = id || "";
+        syncLookupView(api);
+        updateDirty();
+    }
+    function closeLookupPick(api) {
+        var box = lkEl("data-lk-pick", api);
+        if (box) { box.hidden = true; box.innerHTML = ""; }
+        if (state.cur) state.cur.lkOpen = null;
+    }
+    function openLookupPick(api) {
+        var cur = state.cur, f = fieldOf(api), box = lkEl("data-lk-pick", api);
+        if (!cur || !f.choose || !box || state.saving) return;
+        if (cur.lkOpen === api && !box.hidden) { closeLookupPick(api); return; }   // もう一度押すと閉じる
+        var now = currentValues(), src = f.choose.queryFrom;
+        var q0 = src ? (Object.prototype.hasOwnProperty.call(now, src) ? now[src] : norm(cur.base[src])) : "";
+        q0 = String(q0 || "").replace(/[\r\n]+/g, " ").trim();
+        cur.lkOpen = api;
+        box.hidden = false;
+        box.innerHTML = "<div class='lk-search'>" +
+            "<input type='text' class='lk-q' data-lk-q='" + esc(api) + "' maxlength='100' autocomplete='off' placeholder='商談名・お客様のお名前など' value='" + esc(q0) + "'>" +
+            "<button type='button' class='btn-sub lk-btn' data-lk-go='" + esc(api) + "'>探す</button>" +
+            "<button type='button' class='btn-sub lk-btn' data-lk-close='" + esc(api) + "'>閉じる</button></div>" +
+            "<div class='lk-res' data-lk-res='" + esc(api) + "'></div>";
+        if (q0) searchLookup(api);
+        else { var qi = lkEl("data-lk-q", api); if (qi) qi.focus(); }
+    }
+    async function searchLookup(api) {
+        var cur = state.cur, f = fieldOf(api), res = lkEl("data-lk-res", api), qi = lkEl("data-lk-q", api);
+        if (!cur || !f.choose || !res || !qi) return;
+        var q = String(qi.value || "").trim();
+        if (q.replace(/[\s　]/g, "").length < 2) { res.innerHTML = "<p class='lk-msg lk-warn'>探す言葉を2文字以上入れてください。</p>"; return; }
+        var seq = cur.lkSeq = (cur.lkSeq || 0) + 1, max = f.choose.max || 20;
+        res.innerHTML = "<p class='lk-msg'>探しています…</p>";
+        var rows, more = false;
+        try {
+            var r = await ZOHO.CRM.API.searchRecord({ Entity: f.choose.module, Type: "word", Query: q, page: 1, per_page: max });
+            if (r && Array.isArray(r.data)) {
+                // 1件ずつのエラー（code が SUCCESS 以外で id が無い）は失敗として出す
+                if (r.data.length && !r.data[0].id && r.data[0].code) throw r.data[0];
+                rows = r.data;
+            } else if (r && typeof r === "object" && r.code && String(r.code).toUpperCase() !== "SUCCESS") throw r;
+            else rows = [];   // 当たりが無いと SDK は data を返さない（204）
+            more = !!(r && r.info && r.info.more_records);
+        } catch (e) {
+            if (state.cur !== cur || cur.lkSeq !== seq || cur.lkOpen !== api) return;
+            res.innerHTML = "<p class='lk-msg lk-err'>探せませんでした（" + esc(errText(e)) + "）。もう一度「探す」を押してください。</p>";
+            return;
+        }
+        if (state.cur !== cur || cur.lkSeq !== seq || cur.lkOpen !== api) return;   // 閉じた・探し直した・別の車に移った
+        if (!rows.length) { res.innerHTML = "<p class='lk-msg lk-warn'>「" + esc(q) + "」に当たる商談はありませんでした。言葉を変えて探してください。</p>"; return; }
+        var vi = document.querySelector("#items input.lk-val[data-api='" + api + "']");
+        var chosen = vi ? String(vi.value || "") : "";
+        cur.lookupNames = cur.lookupNames || {};
+        var h = "<p class='lk-msg'>" + rows.length + " 件" + (more ? "（ほかにもあります。言葉を足して絞ってください）" : "") + "。選ぶ商談を押してください（保存するまで CRM は変わりません）。</p><div class='lk-list'>";
+        rows.forEach(function (d) {
+            var id = String(d.id || "");
+            if (!id) return;
+            var name = norm(d.Deal_Name) || "（商談名なし）";
+            cur.lookupNames[id] = name;
+            var who = d.Contact_Name && typeof d.Contact_Name === "object" ? norm(d.Contact_Name.name) : norm(d.Contact_Name);
+            var owner = d.Owner && typeof d.Owner === "object" ? norm(d.Owner.name) : norm(d.Owner);
+            var sub = [];
+            if (who) sub.push("顧客 " + who);
+            if (norm(d.Stage)) sub.push(norm(d.Stage));
+            if (owner) sub.push("担当 " + owner);
+            if (norm(d.field)) sub.push(norm(d.field));
+            if (norm(d.Created_Time)) sub.push("作成 " + fmtDate(d.Created_Time));
+            h += "<button type='button' class='lk-cand" + (id === chosen ? " on" : "") + "' data-lk-choose='" + esc(api) + "' data-id='" + esc(id) + "'>" +
+                "<b>" + esc(name) + "</b>" + (id === chosen ? "（選択中）" : "") + "<small>" + esc(sub.join("　")) + "</small></button>";
+        });
+        res.innerHTML = h + "</div>";
     }
     function showDetailConflicts() {
         var cur = state.cur;
@@ -2529,7 +2643,12 @@
             // 画面の基準を送った値に差し替える（このまま続けて入れても、送った項目が「変更あり」に戻らない）。
             // 競合は値で見るので、続けて保存してよい
             var nb = JSON.parse(JSON.stringify(cur.base));
-            apisSent.forEach(function (api) { nb[api] = data[api]; });
+            apisSent.forEach(function (api) {
+                var sv = data[api];
+                // 参照は { id } で送るので、名前は探したときの商談名で足す（v=20261214c）
+                if (sv && typeof sv === "object" && sv.id) sv = { id: sv.id, name: (cur.lookupNames && cur.lookupNames[sv.id]) || "" };
+                nb[api] = sv;
+            });
             cur.base = nb;
             setBusy(false);
             renderDetail();
@@ -2698,7 +2817,22 @@
                 var inp = t.parentNode.querySelector("input[type=date]");
                 if (inp) inp.value = "";
                 updateDirty();
+            } else {
+                // 参照を選ぶ（v=20261214c）。候補のボタンは中の文字を押しても拾えるように closest で見る
+                var lb = t.closest ? t.closest("[data-lk-open],[data-lk-clear],[data-lk-go],[data-lk-close],[data-lk-choose]") : null;
+                if (!lb || state.saving) return;
+                if (lb.hasAttribute("data-lk-open")) openLookupPick(lb.getAttribute("data-lk-open"));
+                else if (lb.hasAttribute("data-lk-clear")) { var ca = lb.getAttribute("data-lk-clear"); closeLookupPick(ca); setLookup(ca, ""); }
+                else if (lb.hasAttribute("data-lk-go")) searchLookup(lb.getAttribute("data-lk-go"));
+                else if (lb.hasAttribute("data-lk-close")) closeLookupPick(lb.getAttribute("data-lk-close"));
+                else if (lb.hasAttribute("data-lk-choose")) { var ch = lb.getAttribute("data-lk-choose"); setLookup(ch, lb.getAttribute("data-id")); closeLookupPick(ch); }
             }
+        });
+        // 商談を探す欄で Enter を押したら探す（変換の確定の Enter では探さない）
+        $("items").addEventListener("keydown", function (ev) {
+            var t = ev.target;
+            if (!t || !t.hasAttribute || !t.hasAttribute("data-lk-q")) return;
+            if (ev.key === "Enter" && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); searchLookup(t.getAttribute("data-lk-q")); }
         });
         // タスク
         $("task-add").addEventListener("click", addTask);

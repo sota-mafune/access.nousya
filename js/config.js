@@ -95,7 +95,9 @@ var NOUSYA_CONFIG = {
     adminProfiles: ["Administrator", "管理者"],
 
     // 1台の画面の項目（この順で並ぶ）
-    //   kind : display（表示だけ）/ lookup（参照の名前の表示だけ）/ date / pick / text / bool / number（数式の表示だけ）
+    //   kind : display（表示だけ）/ lookup（参照の名前の表示。choose があれば1台の画面で選べる）/ date / pick / text / bool / number（数式の表示だけ）
+    //   choose : 参照を1台の画面で選ぶ・外す（v=20261214c。表の列は表示だけのまま）。
+    //            module = 探す先、queryFrom = 探す言葉の初期値にする項目、max = 1回に出す候補の数（searchRecord の word 検索1回）
     //   options : 選べる値（pick だけ）
     //   done : 「済」と数える値。空配列なら「何か入っていれば済」
     //   count : 進み具合に数えるか（一覧の分母）
@@ -106,7 +108,7 @@ var NOUSYA_CONFIG = {
     //   maxLength : fields.json の length
     fields: [
         // 1〜33 は本番ビュー「未納車_岩槻店」の列の順
-        { key: "deal", label: "商談データ", api: "field16", kind: "lookup" },
+        { key: "deal", label: "商談データ", api: "field16", kind: "lookup", choose: { module: "Deals", queryFrom: "field3", max: 20 } },
         { key: "staff", label: "担当", api: "field4", kind: "text", maxLength: 255 },
         { key: "customer", label: "顧客名", api: "field3", kind: "text", maxLength: 255 },
         { key: "contractDate", label: "成約日", api: "field32", kind: "display", date: true },
